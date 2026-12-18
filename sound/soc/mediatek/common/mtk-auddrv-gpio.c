@@ -208,10 +208,12 @@ static int AudDrv_GPIO_Select(enum audio_system_gpio_type _type)
 		return -EINVAL;
 	}
 
-	if (!aud_gpios[_type].gpio_prepare) {
-		pr_err("%s(), error, gpio type %d not prepared\n",
-		       __func__, _type);
-		AUDIO_AEE("error, gpio type %d not prepared");
+	if (!aud_gpios[_type].gpio_prepare ||
+	    IS_ERR_OR_NULL(aud_gpios[_type].gpioctrl) ||
+	    IS_ERR_OR_NULL(pinctrlaud)) {
+		pr_warn_once("%s(), gpio type %d (%s) not prepared\n",
+			     __func__, _type, aud_gpios[_type].name);
+		return -ENODEV;
 	}
 
 	ret = pinctrl_select_state(pinctrlaud,

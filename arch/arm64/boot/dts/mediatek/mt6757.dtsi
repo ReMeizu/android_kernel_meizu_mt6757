@@ -3793,27 +3793,41 @@
 	};
 
 	charger: charger {
+		/*
+		 * Values below follow the stock PRO 7 Standard device tree
+		 * (stock-boot-dtb.dts:4355-4409, "charger" node). Stock enables
+		 * PE+ 1.0 and PE+ 2.0 only: PE+ 3.0 needs a direct-charge path
+		 * that this board does not have, and the kernel is built without
+		 * CONFIG_MTK_PUMP_EXPRESS_PLUS_30_SUPPORT, so mtk_pe30_intf.h is
+		 * a set of stubs and an "enable_pe_3;" property would be a no-op.
+		 */
 		compatible = "mediatek,charger";
 		algorithm_name = "SwitchCharging";
-		enable_sw_jeita;	/* [lidebiao] Enable jeita for batt*/
+		enable_sw_jeita;	/* [lidebiao] Enable jeita for batt */
 		enable_pe_plus;
 		enable_pe_2;
-		enable_pe_3;
 
 		/* common */
 		battery_cv = <4400000>;	/* [lidebiao] Modify battery charging CV */
-		max_charger_voltage = <6500000>;
+		max_charger_voltage = <10000000>;	/* Stock 0x989680 = 10 V, PE+ 2.0 VBUS ceiling */
 
 		/* charging current */
 		usb_charger_current_suspend = <0>;
 		usb_charger_current_unconfigured = <70000>;
 		usb_charger_current_configured = <500000>;
 		usb_charger_current = <500000>;
-		ac_charger_current = <2050000>;
-		ac_charger_input_current = <3200000>;
-		non_std_ac_charger_current = <500000>;
-		charging_host_charger_current = <500000>;
-		ta_ac_charger_current = <3200000>;	/* [lidebiao] Modify battery charging Ibat */
+		ac_charger_current = <1500000>;		/* Stock 0x16e360 */
+		ac_charger_input_current = <2000000>;	/* Stock 0x1e8480 */
+		non_std_ac_charger_current = <1000000>;	/* Stock 0xf4240 */
+		charging_host_charger_current = <1000000>;	/* Stock 0xf4240 */
+		apple_1_0a_charger_current = <650000>;	/* Stock 0x9eb10 */
+		apple_2_1a_charger_current = <1500000>;	/* Stock 0x16e360 */
+		ta_ac_charger_current = <3000000>;	/* Stock 0x2dc6c0, mCharge 3.0 IBAT */
+
+		/* PE+ 1.0 TA input current, used by mtk_pe_set_charging_current() */
+		ta_ac_12v_input_current = <2000000>;	/* Stock 0x1e8480 */
+		ta_ac_9v_input_current = <2000000>;	/* Stock 0x1e8480 */
+		ta_ac_7v_input_current = <2000000>;	/* Stock 0x1e8480 */
 
 		/* sw jeita */
 		jeita_temp_above_t4_cv_voltage = <4240000>;
@@ -3841,10 +3855,13 @@
 		max_charge_temperature = <50>;
 		max_charge_temperature_minus_x_degree = <47>;
 
+		/* PE */
+		pe_ichg_level_threshold = <1000>;	/* Stock 0x3e8 */
+
 		/* PE 2.0 */
 		pe20_ichg_level_threshold = <1000>;
 		ta_start_battery_soc = <0>;
-		ta_stop_battery_soc = <85>;
+		ta_stop_battery_soc = <98>;	/* Stock 0x62; 85 cut PE+ off far too early */
 
 		/* dual charger */
 		chg1_ta_ac_charger_current = <1500000>;

@@ -39,6 +39,8 @@
 /****************************Modify Following Strings for Debug****************************/
 #define PFX "imx386_camera_primax mono"
 #define LOG_INF_LOD(format, args...)	pr_err(PFX "[%s] " format, __func__, ##args)
+/* AE hot path (set_shutter/set_gain, runs every frame): keep dmesg quiet */
+#define LOG_INF_AE(format, args...)	no_printk(format, ##args)
 #define LOG_1 LOG_INF("IMX386,MIPI 4LANE\n")
 #define SENSORDB LOG_INF
 /****************************   Modify end	*******************************************/
@@ -126,9 +128,9 @@ static struct imgsensor_info_struct imgsensor_info = {
 		.max_framerate = 270,
 	},
 	.custom3 = {
-		.pclk = 433300000,				/* record different mode's pclk */
+		.pclk = 400000000,				/* capture_setting() PLL: 24M*600/(12*6)*2 */
 		.linelength  = 4296,				/* record different mode's linelength */
-		.framelength = 3300,			/* record different mode's framelength */
+		.framelength = 3102,			/* REG 0x0340/0x0341 of capture_setting() */
 		.startx = 0,					/* record different mode's startx of grabwindow */
 		.starty = 0,					/* record different mode's starty of grabwindow */
 		.grabwindow_width  = 4032,		/* record different mode's width of grabwindow */
@@ -139,9 +141,9 @@ static struct imgsensor_info_struct imgsensor_info = {
 		.max_framerate = 300,
 	},
 	.custom4 = {
-		.pclk = 233300000,				/* record different mode's pclk */
+		.pclk = 253320000,				/* preview_setting() PLL: 24M*380/(12*6)*2 */
 		.linelength  = 4296,				/* record different mode's linelength */
-		.framelength = 1780,			/* record different mode's framelength */
+		.framelength = 1964,			/* REG 0x0340/0x0341 of preview_setting() */
 		.startx = 0,
 		.starty = 0,					/* record different mode's starty of grabwindow */
 		.grabwindow_width  = 2016,		/* record different mode's width of grabwindow */
@@ -404,7 +406,7 @@ static void imx386_set_pdaf_reg_setting(MUINT32 regNum, kal_uint16 *regDa)
 
 static void set_dummy(void)
 {
-	LOG_INF("dummyline = %d, dummypixels = %d\n", imgsensor.dummy_line, imgsensor.dummy_pixel);
+	LOG_INF_AE("dummyline = %d, dummypixels = %d\n", imgsensor.dummy_line, imgsensor.dummy_pixel);
 	/* you can set dummy by imgsensor.dummy_line and imgsensor.dummy_pixel
 	* , or you can set dummy by imgsensor.frame_length and imgsensor.line_length
 	*/
@@ -419,7 +421,7 @@ static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
 	kal_uint32 frame_length = imgsensor.frame_length;
 	/* unsigned long flags; */
 
-	LOG_INF("framerate = %d, min framelength should enable(%d)\n", framerate, min_framelength_en);
+	LOG_INF_AE("framerate = %d, min framelength should enable(%d)\n", framerate, min_framelength_en);
 
 	frame_length = imgsensor.pclk / framerate * 10 / imgsensor.line_length;
 	spin_lock(&imgsensor_drv_lock);
@@ -476,7 +478,7 @@ static void set_shutter(kal_uint32 shutter)
 	imgsensor.shutter = shutter;
 	spin_unlock_irqrestore(&imgsensor_drv_lock, flags);
 
-	LOG_INF("enter shutter =%d\n", shutter);
+	LOG_INF_AE("enter shutter =%d\n", shutter);
 	spin_lock(&imgsensor_drv_lock);
 	if (shutter > imgsensor.min_frame_length - imgsensor_info.margin)
 		imgsensor.frame_length = shutter + imgsensor_info.margin;
@@ -575,7 +577,7 @@ static void set_shutter(kal_uint32 shutter)
 	/* Update Shutter */
 	write_cmos_sensor_w(0x0202, shutter & 0xFFFF);
 	write_cmos_sensor(0x0104, 0x00);
-	LOG_INF("Exit! shutter=%d, framelength=%d, long_exp_line_length=%d, long_exp_shift:%d\n"
+	LOG_INF_AE("Exit! shutter=%d, framelength=%d, long_exp_line_length=%d, long_exp_shift:%d\n"
 		, shutter, imgsensor.frame_length, line_length, long_exp_shift);
 }
 static void set_shutter_frame_length(kal_uint32 shutter, kal_uint32 frame_length)
@@ -594,7 +596,7 @@ static void set_shutter_frame_length(kal_uint32 shutter, kal_uint32 frame_length
 	imgsensor.shutter = shutter;
 	spin_unlock_irqrestore(&imgsensor_drv_lock, flags);
 
-	LOG_INF("enter shutter =%d\n", shutter);
+	LOG_INF_AE("enter shutter =%d\n", shutter);
 	spin_lock(&imgsensor_drv_lock);
 	if(frame_length > 1)
 		imgsensor.frame_length = frame_length;
@@ -649,6 +651,19 @@ static void set_shutter_frame_length(kal_uint32 shutter, kal_uint32 frame_length
 		if (line_length < 4296)
 			line_length = 4296;
 		write_cmos_sensor_w(0x0342, line_length & 0xFFFF);
+		long_exp_used = 1;
+	} else if (long_exp_used) {
+		/*
+		 * Back from long exposure: the extended HTS (0x0342) and the
+		 * exposure multiplier (0x3004) have to be undone, otherwise
+		 * every following frame keeps the long exposure timing.
+		 */
+		LOG_INF("long exp resume.\n");
+		write_cmos_sensor(0x0100, 0x00);
+		write_cmos_sensor(0x3004, 0x00);
+		write_cmos_sensor_w(0x0342, imgsensor.line_length & 0xFFFF);
+		write_cmos_sensor(0x0100, 0x01);
+		long_exp_used = 0;
 	}
 
 	shutter = (shutter < imgsensor_info.min_shutter) ? imgsensor_info.min_shutter : shutter;
@@ -680,7 +695,7 @@ static void set_shutter_frame_length(kal_uint32 shutter, kal_uint32 frame_length
 	write_cmos_sensor(0x0350, 0x00); /* Disable auto extend */
 	write_cmos_sensor_w(0x0202, shutter & 0xFFFF);
 	write_cmos_sensor(0x0104, 0x00);
-	LOG_INF("Exit! shutter=%d, framelength=%d, long_exp_line_length=%d, long_exp_shift:%d\n"
+	LOG_INF_AE("Exit! shutter=%d, framelength=%d, long_exp_line_length=%d, long_exp_shift:%d\n"
 		, shutter, imgsensor.frame_length, line_length, long_exp_shift);
 }
 #define IMX386MIPI_MaxGainIndex (255)
@@ -984,7 +999,7 @@ static kal_uint16 set_gain(kal_uint16 gain)
 {
 	kal_uint16 reg_gain = 0x0000;
 
-	LOG_INF("set_gain %d\n", gain);
+	LOG_INF_AE("set_gain %d\n", gain);
 	if (gain < BASEGAIN || gain > 16 * BASEGAIN) {
 		LOG_INF("Error gain setting");
 		if (gain < BASEGAIN)
@@ -997,7 +1012,7 @@ static kal_uint16 set_gain(kal_uint16 gain)
 	spin_lock(&imgsensor_drv_lock);
 	imgsensor.gain = reg_gain;
 	spin_unlock(&imgsensor_drv_lock);
-	LOG_INF("gain = %d , reg_gain = 0x%x\n ", gain, reg_gain);
+	LOG_INF_AE("gain = %d , reg_gain = 0x%x\n ", gain, reg_gain);
 
 	write_cmos_sensor_w(0x0204, (reg_gain&0xFFFF));
 	/*
@@ -3087,7 +3102,9 @@ static kal_uint32 set_max_framerate_by_scenario(MSDK_SCENARIO_ID_ENUM scenario_i
 	kal_uint32 frame_length;
 
 	LOG_INF("scenario_id = %d, framerate = %d\n", scenario_id, framerate);
-
+	/* 0 means "dynamic frame rate": pclk / framerate below would divide by 0 */
+	if (framerate == 0)
+		return ERROR_NONE;
 	switch (scenario_id) {
 	case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
 		frame_length = imgsensor_info.pre.pclk / framerate * 10 / imgsensor_info.pre.linelength;

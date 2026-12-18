@@ -31,6 +31,7 @@ static int hps_proc_uint_show(struct seq_file *m, void *v)
 
 static ssize_t hps_proc_uint_write(struct file *file, const char __user *buffer,
 				   size_t count, loff_t *pos,
+				   unsigned int min_val, unsigned int max_val,
 				   func_void before_write, func_void after_write)
 {
 	int len = 0;
@@ -45,6 +46,12 @@ static ssize_t hps_proc_uint_write(struct file *file, const char __user *buffer,
 	desc[len] = '\0';
 
 	if (!kstrtouint(desc, 0, &var)) {
+		if (var < min_val || var > max_val) {
+			hps_warn("%s(): %u out of range [%u, %u]\n", __func__,
+				 var, min_val, max_val);
+			return -EINVAL;
+		}
+
 		if (before_write)
 			before_write();
 
@@ -80,13 +87,57 @@ static void reset_unlock_hps_ctxt(void)
 static ssize_t hps_proc_uint_write_with_lock(struct file *file, const char __user *buffer,
 					     size_t count, loff_t *pos)
 {
-	return hps_proc_uint_write(file, buffer, count, pos, lock_hps_ctxt, unlock_hps_ctxt);
+	return hps_proc_uint_write(file, buffer, count, pos, 0, ~0U,
+				   lock_hps_ctxt, unlock_hps_ctxt);
 }
 
 static ssize_t hps_proc_uint_write_with_lock_reset(struct file *file, const char __user *buffer,
 						   size_t count, loff_t *pos)
 {
-	return hps_proc_uint_write(file, buffer, count, pos, lock_hps_ctxt, reset_unlock_hps_ctxt);
+	return hps_proc_uint_write(file, buffer, count, pos, 0, ~0U,
+				   lock_hps_ctxt, reset_unlock_hps_ctxt);
+}
+
+/*
+ * Range checked variants of the knobs the algorithm uses as an array bound or
+ * as a divisor:
+ *
+ *   up_times / down_times / tlp_times index up_loads_history[MAX_CPU_UP_TIMES],
+ *   down_loads_history[MAX_CPU_DOWN_TIMES] and tlp_history[MAX_TLP_TIMES]
+ *   (hps_ctxt_reset_stas_nolock() writes number - 1, so a zero means index -1),
+ *   up_threshold divides cur_loads in hps_current_core(), and the thresholds
+ *   are percentages, so they are meaningful only inside 1..100.
+ *
+ * The check rejects an out of range value instead of clamping it: the Power
+ * HAL should see its write fail rather than run with something it did not ask
+ * for. Every knob stays writable inside its valid range.
+ */
+static ssize_t hps_proc_uint_write_up_times(struct file *file, const char __user *buffer,
+					    size_t count, loff_t *pos)
+{
+	return hps_proc_uint_write(file, buffer, count, pos, 1, MAX_CPU_UP_TIMES,
+				   lock_hps_ctxt, reset_unlock_hps_ctxt);
+}
+
+static ssize_t hps_proc_uint_write_down_times(struct file *file, const char __user *buffer,
+					      size_t count, loff_t *pos)
+{
+	return hps_proc_uint_write(file, buffer, count, pos, 1, MAX_CPU_DOWN_TIMES,
+				   lock_hps_ctxt, reset_unlock_hps_ctxt);
+}
+
+static ssize_t hps_proc_uint_write_tlp_times(struct file *file, const char __user *buffer,
+					     size_t count, loff_t *pos)
+{
+	return hps_proc_uint_write(file, buffer, count, pos, 1, MAX_TLP_TIMES,
+				   lock_hps_ctxt, reset_unlock_hps_ctxt);
+}
+
+static ssize_t hps_proc_uint_write_percent(struct file *file, const char __user *buffer,
+					   size_t count, loff_t *pos)
+{
+	return hps_proc_uint_write(file, buffer, count, pos, 1, 100,
+				   lock_hps_ctxt, reset_unlock_hps_ctxt);
 }
 
 #define RPOC_FOPS_OPEN_WRITE(_name, _open, _write)			\
@@ -160,17 +211,17 @@ PROC_FOPS_RW_UINT(stats_dump_enabled, hps_ctxt.stats_dump_enabled, hps_proc_uint
  *     - rush_boost_times
  *     - tlp_times
  */
-PROC_FOPS_RW_UINT(up_threshold, hps_ctxt.up_threshold, hps_proc_uint_write_with_lock_reset);
-PROC_FOPS_RW_UINT(up_times, hps_ctxt.up_times, hps_proc_uint_write_with_lock_reset);
-PROC_FOPS_RW_UINT(down_threshold, hps_ctxt.down_threshold, hps_proc_uint_write_with_lock_reset);
-PROC_FOPS_RW_UINT(down_times, hps_ctxt.down_times, hps_proc_uint_write_with_lock_reset);
+PROC_FOPS_RW_UINT(up_threshold, hps_ctxt.up_threshold, hps_proc_uint_write_percent);
+PROC_FOPS_RW_UINT(up_times, hps_ctxt.up_times, hps_proc_uint_write_up_times);
+PROC_FOPS_RW_UINT(down_threshold, hps_ctxt.down_threshold, hps_proc_uint_write_percent);
+PROC_FOPS_RW_UINT(down_times, hps_ctxt.down_times, hps_proc_uint_write_down_times);
 PROC_FOPS_RW_UINT(input_boost_enabled, hps_ctxt.input_boost_enabled, hps_proc_uint_write_with_lock);
 PROC_FOPS_RW_UINT(input_boost_cpu_num, hps_ctxt.input_boost_cpu_num, hps_proc_uint_write_with_lock);
 PROC_FOPS_RW_UINT(rush_boost_enabled, hps_ctxt.rush_boost_enabled, hps_proc_uint_write_with_lock);
 PROC_FOPS_RW_UINT(rush_boost_threshold,
-		  hps_ctxt.rush_boost_threshold, hps_proc_uint_write_with_lock_reset);
+		  hps_ctxt.rush_boost_threshold, hps_proc_uint_write_percent);
 PROC_FOPS_RW_UINT(rush_boost_times, hps_ctxt.rush_boost_times, hps_proc_uint_write_with_lock_reset);
-PROC_FOPS_RW_UINT(tlp_times, hps_ctxt.tlp_times, hps_proc_uint_write_with_lock_reset);
+PROC_FOPS_RW_UINT(tlp_times, hps_ctxt.tlp_times, hps_proc_uint_write_tlp_times);
 PROC_FOPS_RW_UINT(power_mode, hps_ctxt.power_mode, hps_proc_uint_write_with_lock_reset);
 
 /*

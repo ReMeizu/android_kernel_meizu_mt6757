@@ -1,0 +1,32 @@
+# K1 - CPU governor fragment for pro7s (M1792L / MT6757CD Helio P25)
+#
+# Merge on top of the pro7s defconfig build:
+#   cat arch/arm64/configs/pro7s_k1_cpugov.fragment >> $O/.config
+#   make ARCH=arm64 O=$O olddefconfig
+#
+# Do not fold these into pro7s_defconfig, the fragment is the merge-safe
+# way to carry the K1 governor work.
+
+# New latency oriented governors (drivers/cpufreq/cpufreq_blu_active.c and
+# drivers/cpufreq/cpufreq_darkness.c). Both are bool, so they register from
+# module_init() = device_initcall, before the initramfs runs, and the Power HAL
+# can select them through scaling_governor from the first boot on. There is no
+# CPU_FREQ_DEFAULT_GOV_{BLU_ACTIVE,DARKNESS} symbol, so neither is built as the
+# boot default and neither can be a module.
+CONFIG_CPU_FREQ_GOV_BLU_ACTIVE=y
+CONFIG_CPU_FREQ_GOV_DARKNESS=y
+
+# Ship conservative as well: it is the only stepping governor in the tree that
+# is not tied to the dbs framework and userspace can use it for the powersave
+# profile without touching interactive tunables.
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
+
+# Default governor stays interactive: it is the one the MTK Power HAL and the
+# /proc/cpufreq PPB logic in this tree are written against, and it keeps the
+# mt_cpufreq_ppb_hispeed_freq integration. blu_active/darkness are selected at
+# runtime through /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor, which
+# is what init.mt6757.perf.rc and the Power HAL do. K1 deliberately does not
+# add a CPU_FREQ_DEFAULT_GOV_* entry for them: that would also need the
+# CPUFREQ_DEFAULT_GOVERNOR chain in include/linux/cpufreq.h, outside the K1
+# file scope.
+CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE=y

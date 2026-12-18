@@ -329,6 +329,9 @@ struct charger_manager {
 	/* High voltage charging */
 	bool enable_hv_charging;
 
+	/* PE+/PE+20 master switch, driven by /sys/.../charger/fastcharging */
+	bool enable_fastcharging;
+
 	/* pe */
 	bool enable_pe_plus;
 	struct mtk_pe pe;

@@ -90,8 +90,17 @@ enum teei_cmd_type {
  *     end   - mva end
  * @return:
  * ***************************************************************/
+extern unsigned long boot_soter_flag;
+
 static inline void Flush_Dcache_By_Area(unsigned long start, unsigned long end)
 {
+	/* (verified independently in stock-boot-Image at 0xffffffc000791c40,
+	 * 0xffffffc000793d28, 0xffffffc000793d4c, 0xffffffc000793798):
+	 * stock only flushes/invalidates when boot_soter_flag == 0 (START_STATUS).
+	 * Once Soter Stage 1 completes (boot_soter_flag == 1), Soter runs cacheable
+	 * coherent and unconditional dc ivac discards Soter's dirty ACK lines. */
+	if (boot_soter_flag != 0)
+		return;
 
 #ifdef CONFIG_ARM64
 	__flush_dcache_area((void *)start, (end - start));
@@ -128,9 +137,10 @@ static inline void Invalidate_Dcache_By_Area(unsigned long start, unsigned long 
 {
 
 #ifdef CONFIG_ARM64
-
-
 	uint64_t temp[2];
+
+	if (boot_soter_flag != 0)
+		return;
 	temp[0] = start;
 	temp[1] = end;
 	__asm__ volatile(

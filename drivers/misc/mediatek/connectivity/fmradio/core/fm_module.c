@@ -23,6 +23,8 @@
 #include <linux/uaccess.h>
 #include <linux/sched.h>
 #include <linux/delay.h>	/* udelay() */
+#include <linux/workqueue.h>
+#include <linux/mutex.h>
 
 #include "fm_config.h"
 #include "fm_main.h"
@@ -1390,36 +1392,51 @@ static struct platform_driver mt_fm_dev_drv = {
 		   }
 };
 
+static fm_bool fm_drv_inited;
+static DEFINE_MUTEX(fm_init_lock);
+
 static fm_s32 mt_fm_init(void)
 {
 	fm_s32 ret = 0;
+
+	mutex_lock(&fm_init_lock);
+
+	/* also reachable via do_fm_drv_init() -> mtk_wcn_fm_init() */
+	if (fm_drv_inited)
+		goto out;
 
 	ret = fm_env_setup();
 
 	if (ret) {
 		fm_env_destroy();
-		return ret;
+		goto out;
 	}
 	/* register fm device to platform bus */
 	ret = platform_device_register(&mt_fm_device);
 
 	if (ret)
-		return ret;
+		goto out;
 
 	/* register fm driver to platform bus */
 	ret = platform_driver_register(&mt_fm_dev_drv);
 
 	if (ret)
-		return ret;
+		goto out;
 
+	fm_drv_inited = fm_true;
 	WCN_DBG(FM_NTC | MAIN, "6. fm platform driver registered\n");
+out:
+	mutex_unlock(&fm_init_lock);
 	return ret;
 }
 
 static void mt_fm_exit(void)
 {
+	mutex_lock(&fm_init_lock);
+	fm_drv_inited = fm_false;
 	platform_driver_unregister(&mt_fm_dev_drv);
 	fm_env_destroy();
+	mutex_unlock(&fm_init_lock);
 }
 
 #ifdef MTK_WCN_REMOVE_KERNEL_MODULE
@@ -1434,6 +1451,33 @@ void mtk_wcn_fm_exit(void)
 	mt_fm_exit();
 }
 EXPORT_SYMBOL(mtk_wcn_fm_exit);
+
+/*
+ * MTK_WCN_REMOVE_KERNEL_MODULE drops module_init(), and this platform's
+ * common_detect layer leaves do_fm_drv_init() commented out, so nothing
+ * would ever reach mt_fm_init() and /dev/fm would never appear.  Register
+ * here instead; late_initcall runs after every WMT/WLAN/BT/GPS initcall so
+ * the connectivity bring-up order is unchanged.
+ */
+/*
+ * mt_fm_init() blocks in request_firmware("fm_cust.cfg") because firmware
+ * loading needs ueventd, which PID 1 has not spawned yet when late_initcalls
+ * run -- deadlocking PID 1 before it can exec /init.  Defer the real init to
+ * a delayed workqueue so it runs after userspace is up (k42-console-ramoops).
+ */
+static void mt_fm_init_work_fn(struct work_struct *work)
+{
+	mt_fm_init();
+}
+
+static DECLARE_DELAYED_WORK(mt_fm_init_work, mt_fm_init_work_fn);
+
+static int __init mt_fm_late_init(void)
+{
+	schedule_delayed_work(&mt_fm_init_work, msecs_to_jiffies(5000));
+	return 0;
+}
+late_initcall(mt_fm_late_init);
 #else
 module_init(mt_fm_init);
 module_exit(mt_fm_exit);

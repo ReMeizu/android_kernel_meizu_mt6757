@@ -16,6 +16,7 @@
 
 #include "extd_multi_control.h"
 #include "disp_drv_platform.h"
+#include "disp_lcm.h"
 #include "external_display.h"
 #include "extd_platform.h"
 #include "extd_log.h"
@@ -27,6 +28,8 @@
 
 static const struct EXTD_DRIVER  *extd_driver[DEV_MAX_NUM-1];
 static struct SWITCH_MODE_INFO_STRUCT path_info;
+static bool lcm_path_active;
+static bool lcm_panel_inited;
 
 struct task_struct *disp_switch_mode_task;
 wait_queue_head_t switch_mode_wq;
@@ -117,6 +120,39 @@ static int create_external_display_path(unsigned int session, int mode)
 			ovl2mem_setlayernum(0);
 			ext_disp_path_change(EXTD_OVL_IDLE_REQ, session);
 		}
+	} else if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL &&
+		   DISP_SESSION_DEV(session) == 3) {
+		struct disp_lcm_handle *plcm;
+		disp_path_handle dp_handle = NULL;
+		struct cmdqRecStruct *cmdq_handle = NULL;
+
+		plcm = ext_disp_lcm_probe(SUBDISP_LCM_NAME);
+		if (!plcm) {
+			MULTI_COTRL_ERR("sub panel LCM %s probe failed\n", SUBDISP_LCM_NAME);
+			return -ENODEV;
+		}
+
+		if (ext_disp_get_sess_id() == 0) {
+			ext_disp_path_set_mode(EXTD_RDMA_DPI_MODE, session);
+			ext_disp_set_m4u_mode(1);
+			ret = ext_disp_init(NULL, session);
+			if (ret) {
+				MULTI_COTRL_ERR("sub panel ext_disp_init failed (%d)\n", ret);
+				return ret;
+			}
+		}
+
+		if (ext_disp_get_handle(&dp_handle, &cmdq_handle) >= 0 &&
+		    dp_handle && plcm->drv)
+			dpmgr_set_lcm_utils(dp_handle, plcm->drv);
+
+		if (!lcm_panel_inited) {
+			MULTI_COTRL_LOG("running disp_lcm_init(plcm, 1) for rear panel\n");
+			disp_lcm_init(plcm, 1);
+			lcm_panel_inited = true;
+		}
+		external_display_setbacklight(ext_disp_get_backlight() ?: 180);
+		return 0;
 	} else if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL) {
 		int device_id = DISP_SESSION_DEV(session) - 1;
 
@@ -170,6 +206,11 @@ static void destroy_external_display_path(unsigned int session, int mode)
 	int device_id = 0;
 
 	MULTI_COTRL_LOG("destroy_external_display_path session:%08x\n", session);
+	if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL &&
+	    DISP_SESSION_DEV(session) == 3) {
+		ext_disp_deinit(session);
+		return;
+	}
 	if (DISP_SESSION_TYPE(session) == DISP_SESSION_MEMORY) {
 		/*virtual device id*/
 		device_id = DISP_SESSION_DEV(session);
@@ -339,6 +380,7 @@ void external_display_control_init(void)
 	MULTI_COTRL_FUNC();
 	memset(&path_info, 0, sizeof(struct SWITCH_MODE_INFO_STRUCT));
 	path_info.switching = DEV_MAX_NUM;
+	lcm_path_active = false;
 
 	for (i = 0; i < DEV_MAX_NUM; i++) {
 		path_info.old_mode[i]    = DISP_SESSION_DIRECT_LINK_MODE;
@@ -414,6 +456,25 @@ int external_display_get_info(void *info, unsigned int session)
 	} else if (device_id == DEV_EINK  && extd_driver[DEV_EINK]->get_dev_info) {
 		/*get device info for EINK*/
 		ret = extd_driver[DEV_EINK]->get_dev_info(SF_GET_INFO, info);
+	} else if ((session & 0x0FF) == 3 && info != NULL) {
+		/*
+		 * Meizu PRO 7 secondary AMOLED (stock DEV_LCM = 3, session 0x00020003).
+		 * Matches stock lcm_get_dev_info (0xffffffc00052a840) for rm67162 240x536.
+		 */
+		struct disp_session_info *dispif_info = (struct disp_session_info *)info;
+
+		memset(dispif_info, 0, sizeof(*dispif_info));
+		dispif_info->maxLayerNum = 4;
+		dispif_info->isHwVsyncAvailable = 1;
+		dispif_info->displayType = DISP_IF_TYPE_DSI1;
+		dispif_info->displayWidth = 240;
+		dispif_info->displayHeight = 536;
+		dispif_info->displayFormat = DISP_IF_FORMAT_RGB888;
+		dispif_info->displayMode = DISP_IF_MODE_COMMAND;
+		dispif_info->vsyncFPS = 6000;
+		dispif_info->isConnected = 1;
+		dispif_info->isOVLDisabled = 0;
+		ret = 0;
 	}
 
 	return ret;
@@ -426,6 +487,7 @@ int external_display_switch_mode(enum DISP_MODE mode, unsigned int *session_crea
 	int ret = -1;
 	int switching = 0;
 	int session_id[DEV_MAX_NUM] = {0};
+	unsigned int lcm_sid = 0;
 
 	if (session_created == NULL) {
 		/*error,no session can be compared*/
@@ -454,6 +516,20 @@ int external_display_switch_mode(enum DISP_MODE mode, unsigned int *session_crea
 			/*it has WFD session*/
 			session_id[DEV_WFD] = session_created[i];
 		}
+
+		if (session_created[i] == MAKE_DISP_SESSION(DISP_SESSION_EXTERNAL, 3)) {
+			/*it has rear AMOLED LCM session (stock DEV_LCM = 3)*/
+			lcm_sid = session_created[i];
+		}
+	}
+
+	if (lcm_sid > 0 && !lcm_path_active) {
+		if (create_external_display_path(lcm_sid, mode) == 0)
+			lcm_path_active = true;
+	} else if (lcm_sid == 0 && lcm_path_active) {
+		destroy_external_display_path(MAKE_DISP_SESSION(DISP_SESSION_EXTERNAL, 3),
+					      DISP_SESSION_DIRECT_LINK_MODE);
+		lcm_path_active = false;
 	}
 
 	for (j = 0; j < DEV_MAX_NUM; j++) {

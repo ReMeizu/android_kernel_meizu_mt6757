@@ -45,11 +45,20 @@
 #include "kd_imgsensor.h"
 #include "kd_imgsensor_define.h"
 #include "kd_imgsensor_errcode.h"
+#include "kd_camera_hw.h"
 
 #include "s5k3p8spmipiraw_Sensor.h"
 
-#define PFX "S5K3P8SP_camera_sensor"
-#define LOG_INF(format, args...)	pr_debug(PFX "[%s] " format, __func__, ##args)
+#define PFX "s5k3p8sp_camera_sensor"
+/* Stock dmesg 2043 "module_id:0x5" - Ofilm front module. */
+#define S5K3P8SP_OFILM_MODULE_ID 0x05
+/*
+ * pr_info, not pr_debug: the stock driver's front-camera lines are visible in
+ * dmesg ("s5k3p8sp_camera_sensor[get_imgsensor_id] ..."), and the k43-v2 live
+ * probe saw no front-sensor diagnostic at all because every one of these was
+ * compiled to pr_debug.
+ */
+#define LOG_INF(format, args...)	pr_info(PFX "[%s] " format, __func__, ##args)
 
 static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
@@ -169,8 +178,17 @@ static imgsensor_info_struct imgsensor_info = {
 	.sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gb,
 	.mclk = 24,		/* mclk value, suggest 24 or 26 for 24Mhz or 26Mhz */
 	.mipi_lane_num = SENSOR_MIPI_4_LANE,
-	.i2c_addr_table = {0x20, 0x5a, 0xff},	/* record sensor support all write id addr,
+	.i2c_addr_table = {0x5a, 0xff},	/* record sensor support all write id addr,
 						 * only supprt 4 must end with 0xff
+						 *
+						 * (stock get_imgsensor_id
+						 * 0xffffffc000636558, dmesg 2036-2043):
+						 * stock probes the Ofilm write id 0x5a
+						 * (7-bit 0x2d, DTB "camera_sub@2d") and
+						 * nothing else. 0x20 is the rear mono
+						 * IMX386 on the same i2c-0 - probing it
+						 * from the front driver only talks to a
+						 * sensor of another socket.
 						 */
 };
 
@@ -1120,52 +1138,89 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 {
 	kal_uint8 i = 0;
 	kal_uint8 retry = 2;
-	kal_uint16 sp8spFlag = 0;
 
-	/* sensor have two i2c address 0x6c 0x6d & 0x21 0x20, we should detect the module used i2c address */
+	/*
+	 * (stock get_imgsensor_id, stock-boot-Image
+	 * 0xffffffc000636558..0xffffffc000636610): the front module answers on
+	 * the Ofilm write id 0x5a only, is identified by sensor id 0x3108 and is
+	 * then reported as "module_id:0x5" ofilm. Stock reads an OTP byte there
+	 * to tell the S5K3P8SP from the S5K3P8STECH sibling; this board carries
+	 * the Ofilm S5K3P8SP only, so a valid 0x3108 is the whole criterion and
+	 * the module is reported as Ofilm.
+	 */
 	while (imgsensor_info.i2c_addr_table[i] != 0xff) {
 		spin_lock(&imgsensor_drv_lock);
 		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
 		spin_unlock(&imgsensor_drv_lock);
 		do {
-			*sensor_id = ((read_cmos_sensor_8(0x0000) << 8) | read_cmos_sensor_8(0x0001));
-			LOG_INF("read_0x0000=0x%x, 0x0001=0x%x,0x0000_0001=0x%x\n",
-				read_cmos_sensor_8(0x0000), read_cmos_sensor_8(0x0001),
-				read_cmos_sensor(0x0000));
+			*sensor_id = ((read_cmos_sensor_8(0x0000) << 8) |
+					read_cmos_sensor_8(0x0001));
 			if (*sensor_id == imgsensor_info.sensor_id) {
 				LOG_INF("i2c write id: 0x%x, sensor id: 0x%x\n",
 					imgsensor.i2c_write_id, *sensor_id);
-#if 0
-				if (is_RWB_sensor() == 0x1) {
-					imgsensor_info.sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_RWB_Wr;
-					LOG_INF("RWB sensor of S5k3p8\n");
-				}
-#endif
-			sp8spFlag = (((read_cmos_sensor(0x000C) & 0xFF) << 8)
-						|((read_cmos_sensor(0x000E) >> 8) & 0xFF));
-			LOG_INF("sp8Flag(0x%x),0x5003 used by s5k3p8sp\n", sp8spFlag);
-
-			if (sp8spFlag == 0x5003) {
-				LOG_INF("it is s5k3p8sp\n");
+				front_camera_module_current = MODULE_S5K3P8SP_OFILM;
+				LOG_INF("Get s5k3p8sp ofilm sensor success! module_id:0x%x\n",
+					S5K3P8SP_OFILM_MODULE_ID);
 				return ERROR_NONE;
 			}
-			LOG_INF("3p8 type is 0x(%x),0x000C(0x%x),0x000E(0x%x)\n", sp8spFlag,
-				read_cmos_sensor(0x000C), read_cmos_sensor(0x000E));
-			*sensor_id = 0xFFFFFFFF;
-			return ERROR_SENSOR_CONNECT_FAIL;
-			}
-			LOG_INF("Read sensor id fail, id: 0x%x\n", imgsensor.i2c_write_id);
+			LOG_INF("Read sensor id fail, id: 0x%x, sensor_id:0x%x\n",
+				imgsensor.i2c_write_id, *sensor_id);
 			retry--;
 		} while (retry > 0);
 		i++;
 		retry = 2;
 	}
-	if (*sensor_id != imgsensor_info.sensor_id) {
-		/* if Sensor ID is not correct, Must set *sensor_id to 0xFFFFFFFF */
-		*sensor_id = 0xFFFFFFFF;
-		return ERROR_SENSOR_CONNECT_FAIL;
+
+	/*
+	 * Recovery retry, exactly one pass: the live k43-v2 boot scan saw every
+	 * rail up (vcama2 2.8 V, vcamd2 1.2 V, TWL80125 DOVDD bit, EEPROM
+	 * answering at 0x50) with the sensor itself silent at 0x5a.  Pulse the
+	 * reset line low-high once with MCLK2 already running, then re-read.
+	 * Only the stock Ofilm write id 0x5a is probed - 0x20 belongs to the
+	 * MAIN2 mono sensor and must never be claimed here.
+	 */
+	{
+		kal_uint16 sid;
+		kal_uint8 eeprom_mod = 0, eeprom_type = 0;
+		char cmd[2];
+		kal_uint8 ebyte = 0;
+
+		spin_lock(&imgsensor_drv_lock);
+		imgsensor.i2c_write_id = 0x5a;
+		spin_unlock(&imgsensor_drv_lock);
+
+		mtkcam_gpio_set(1, RST, 0);
+		mdelay(5);
+		mtkcam_gpio_set(1, RST, 1);
+		mdelay(10);
+
+		sid = ((read_cmos_sensor_8(0x0000) << 8) | read_cmos_sensor_8(0x0001));
+
+		/* EEPROM (i2c 0x50) module id byte 0x0001 and sub sensor type
+		 * byte 0x0011, matching the stock s5k3p8sp_read_otp layout. */
+		cmd[0] = (char)(0x0001 >> 8); cmd[1] = (char)(0x0001 & 0xff);
+		if (iReadRegI2C((u8 *)cmd, 2, &ebyte, 1, EEPROM_READ_ID) == 0)
+			eeprom_mod = ebyte;
+		ebyte = 0;
+		cmd[0] = (char)(0x0011 >> 8); cmd[1] = (char)(0x0011 & 0xff);
+		if (iReadRegI2C((u8 *)cmd, 2, &ebyte, 1, EEPROM_READ_ID) == 0)
+			eeprom_type = ebyte;
+
+		pr_info("s5k3p8sp_camera_sensor[get_imgsensor_id] recovery: sensor_id=0x%x eeprom mod=0x%x type=0x%x\n",
+			sid, eeprom_mod, eeprom_type);
+
+		if (sid == imgsensor_info.sensor_id) {
+			*sensor_id = sid;
+			front_camera_module_current = MODULE_S5K3P8SP_OFILM;
+			LOG_INF("Get s5k3p8sp ofilm sensor success after reset recovery! module_id:0x%x\n",
+				S5K3P8SP_OFILM_MODULE_ID);
+			return ERROR_NONE;
+		}
 	}
-	return ERROR_NONE;
+
+	/* if Sensor ID is not correct, Must set *sensor_id to 0xFFFFFFFF */
+	*sensor_id = 0xFFFFFFFF;
+	return ERROR_SENSOR_CONNECT_FAIL;
 }
 
 

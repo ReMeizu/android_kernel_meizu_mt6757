@@ -269,7 +269,7 @@ void secondary_boot_stage2(void *info)
 
 	n_switch_to_t_os_stage2(&smc_type);
 
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -304,7 +304,7 @@ void secondary_load_tee(void *info)
 
 	n_invoke_t_load_tee(&smc_type, 0, 0);
 
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 
@@ -398,7 +398,7 @@ void secondary_boot_stage1(void *info)
 	rmb();
 
 	n_init_t_boot_stage1(cd->vfs_phy_addr, cd->tlog_phy_addr, &smc_type);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -507,12 +507,12 @@ void secondary_init_cmdbuf(void *info)
 	         (unsigned long)cd->bdrv_phy_addr, (unsigned long)cd->tlog_phy_addr);
 
 	n_init_t_fc_buf(cd->phy_addr, cd->fdrv_phy_addr, &smc_type);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
 	n_init_t_fc_buf(cd->bdrv_phy_addr, cd->tlog_phy_addr, &smc_type);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}

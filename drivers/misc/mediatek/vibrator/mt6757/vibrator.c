@@ -159,6 +159,9 @@ void vibr_power_set(void)
 #ifdef CUST_VIBR_VOL
 	struct vibrator_hw *hw = get_cust_vibrator_dtsi();
 
+	if (!hw)
+		return;
+
 	VIB_DEBUG("vibr_init: vibrator set voltage = %d\n", hw->vib_vol);
 #if defined(CONFIG_MTK_PMIC_CHIP_MT6355)
 	pmic_set_register_value(PMIC_RG_VGP2_VOSEL, hw->vib_vol);

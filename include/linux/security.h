@@ -182,13 +182,13 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
 extern int security_init(void);
 
 /* Security operations */
-int security_binder_set_context_mgr(struct task_struct *mgr);
-int security_binder_transaction(struct task_struct *from,
-				struct task_struct *to);
-int security_binder_transfer_binder(struct task_struct *from,
-				    struct task_struct *to);
-int security_binder_transfer_file(struct task_struct *from,
-				  struct task_struct *to, struct file *file);
+int security_binder_set_context_mgr(const struct cred *mgr);
+int security_binder_transaction(const struct cred *from,
+				const struct cred *to);
+int security_binder_transfer_binder(const struct cred *from,
+				    const struct cred *to);
+int security_binder_transfer_file(const struct cred *from,
+				  const struct cred *to, struct file *file);
 int security_ptrace_access_check(struct task_struct *child, unsigned int mode);
 int security_ptrace_traceme(struct task_struct *parent);
 int security_capget(struct task_struct *target,
@@ -378,25 +378,25 @@ static inline int security_init(void)
 	return 0;
 }
 
-static inline int security_binder_set_context_mgr(struct task_struct *mgr)
+static inline int security_binder_set_context_mgr(const struct cred *mgr)
 {
 	return 0;
 }
 
-static inline int security_binder_transaction(struct task_struct *from,
-					      struct task_struct *to)
+static inline int security_binder_transaction(const struct cred *from,
+					      const struct cred *to)
 {
 	return 0;
 }
 
-static inline int security_binder_transfer_binder(struct task_struct *from,
-						  struct task_struct *to)
+static inline int security_binder_transfer_binder(const struct cred *from,
+						  const struct cred *to)
 {
 	return 0;
 }
 
-static inline int security_binder_transfer_file(struct task_struct *from,
-						struct task_struct *to,
+static inline int security_binder_transfer_file(const struct cred *from,
+						const struct cred *to,
 						struct file *file)
 {
 	return 0;
@@ -1639,6 +1639,18 @@ static inline void free_secdata(void *secdata)
 #ifdef CONFIG_MTK_ROOT_TRACE
 extern int sec_trace_root(const struct cred *old, const struct cred *new);
 #endif /* CONFIG_MTK_ROOT_TRACE */
+
+
+#ifdef CONFIG_BPF_SYSCALL
+struct bpf_map; struct bpf_prog; struct bpf_prog_aux; union bpf_attr;
+static inline int security_bpf(int cmd, union bpf_attr *attr, unsigned int size) { return 0; }
+static inline int security_bpf_map(struct bpf_map *map, fmode_t fmode) { return 0; }
+static inline int security_bpf_prog(struct bpf_prog *prog) { return 0; }
+static inline int security_bpf_map_alloc(struct bpf_map *map) { return 0; }
+static inline void security_bpf_map_free(struct bpf_map *map) { }
+static inline int security_bpf_prog_alloc(struct bpf_prog_aux *aux) { return 0; }
+static inline void security_bpf_prog_free(struct bpf_prog_aux *aux) { }
+#endif
 
 #endif /* ! __LINUX_SECURITY_H */
 

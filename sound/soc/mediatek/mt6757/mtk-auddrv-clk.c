@@ -572,11 +572,22 @@ void AudDrv_Clk_On(void)
 			goto EXIT_SKIP_UNLOCK;
 		}
 
+		/* MT6757 Audio SRAM resets to 24-bit compact mode (AFE_DAC_CON2 bit 2 = 0),
+		 * dropping byte 3 [31:24] of every 32-bit word (destroying the high byte of
+		 * channel 1 / I06 on all AllocateAudioSram() PCMs: speaker, earpiece, Hi-Fi
+		 * DAC, mic capture). Keep Audio SRAM in 32-bit mode whenever AFE is clocked. */
+		Afe_Set_Reg(AFE_DAC_CON2, 0x1 << 2, 0x1 << 2);
+
 		goto EXIT_SKIP_UNLOCK;
 #else
 		SetInfraCfg(AUDIO_CG_CLR, 0x2000000, 0x2000000);
 		/* bit 25=0, without 133m master and 66m slave bus clock cg gating */
 		Afe_Set_Reg(AUDIO_TOP_CON0, 0x4000, 0x06004044);
+		/* MT6757 Audio SRAM resets to 24-bit compact mode (AFE_DAC_CON2 bit 2 = 0),
+		 * dropping byte 3 [31:24] of every 32-bit word (destroying the high byte of
+		 * channel 1 / I06 on all AllocateAudioSram() PCMs: speaker, earpiece, Hi-Fi
+		 * DAC, mic capture). Keep Audio SRAM in 32-bit mode whenever AFE is clocked. */
+		Afe_Set_Reg(AFE_DAC_CON2, 0x1 << 2, 0x1 << 2);
 #endif
 	}
 EXIT:

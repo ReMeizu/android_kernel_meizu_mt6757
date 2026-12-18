@@ -976,10 +976,8 @@ int disp_mgr_get_session_info(struct disp_session_info *info)
 
 	if (DISP_SESSION_TYPE(session_id) == DISP_SESSION_PRIMARY) {
 		primary_display_get_info(info);
-#ifdef CONFIG_MTK_HDMI_SUPPORT
 	} else if (DISP_SESSION_TYPE(session_id) == DISP_SESSION_EXTERNAL) {
 		external_display_get_info(info, session_id);
-#endif
 	} else if (DISP_SESSION_TYPE(session_id) == DISP_SESSION_MEMORY) {
 		ovl2mem_get_info(info);
 	} else {

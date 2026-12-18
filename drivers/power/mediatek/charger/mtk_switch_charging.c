@@ -370,14 +370,17 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
 		info->chg1_data.thermal_input_current_limit < 300)
 		return 0;
 
-	if (!mtk_pe20_get_is_enable(info)) {
-		mtk_pe20_set_is_enable(info, true);
-		mtk_pe20_set_to_check_chr_type(info, true);
-	}
+	/* /sys/.../charger/fastcharging = 0 keeps both algorithms disarmed */
+	if (info->enable_fastcharging) {
+		if (!mtk_pe20_get_is_enable(info)) {
+			mtk_pe20_set_is_enable(info, true);
+			mtk_pe20_set_to_check_chr_type(info, true);
+		}
 
-	if (!mtk_pe_get_is_enable(info)) {
-		mtk_pe_set_is_enable(info, true);
-		mtk_pe_set_to_check_chr_type(info, true);
+		if (!mtk_pe_get_is_enable(info)) {
+			mtk_pe_set_is_enable(info, true);
+			mtk_pe_set_to_check_chr_type(info, true);
+		}
 	}
 
 	/* [lidebiao start] Disable charging for Runin test */

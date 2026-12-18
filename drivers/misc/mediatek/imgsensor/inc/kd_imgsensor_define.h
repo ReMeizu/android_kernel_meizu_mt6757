@@ -1199,6 +1199,10 @@ typedef enum {
 	MODULE_DEFAULT_NULL = 0,
 	MODULE_OV8856_SUNWIN,
 	MODULE_IMX386_SUNNY,
+	/* pro7s front: FACT, stock dmesg "Get s5k3p8sp ofilm sensor success!
+	 * module_id:0x5" - the front socket carries the Ofilm S5K3P8SP only.
+	 */
+	MODULE_S5K3P8SP_OFILM,
 } CAMERA_MODULE_ID;
 
 struct camera_module {

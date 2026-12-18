@@ -18,6 +18,7 @@
 #include <linux/smp.h>
 #include <linux/delay.h>
 #include <linux/atomic.h>
+#include <linux/workqueue.h>
 #include "mtk_spm_idle.h"
 /* #include <mach/irqs.h> */
 #include <mt-plat/upmu_common.h>
@@ -1000,8 +1001,15 @@ int spm_load_pcm_firmware(struct platform_device *pdev)
 		spm_fw[i] = NULL;
 		do {
 			j++;
+			/*
+			 * _direct: these are platform images that either exist in
+			 * /vendor/firmware or do not exist at all.  The userspace
+			 * helper fallback only costs a 60 s uevent timeout per
+			 * missing file and there is no firmware loader on Android
+			 * to answer it.
+			 */
 			pr_debug("try to request_firmware() %s - %d\n", dyna_load_pcm_path[i], j);
-			err = request_firmware(&fw, dyna_load_pcm_path[i], &pdev->dev);
+			err = request_firmware_direct(&fw, dyna_load_pcm_path[i], &pdev->dev);
 			if (err)
 				pr_err("Failed to load %s, err = %d.\n", dyna_load_pcm_path[i], err);
 		} while (err == -EAGAIN && j < 5);
@@ -1109,6 +1117,54 @@ int spm_load_pcm_firmware_nodev(int src)
 	}
 
 	return 0;
+}
+
+/*
+ * Load the SPM images from a work item instead of waiting for a userspace
+ * open() of /dev/spm.
+ *
+ * dyna_load_pcm_done gates every SOC idle state (dpidle, soidle3, soidle,
+ * mcsodi, mcidle) through spm_load_firmware_status(); when it is 0 each idle
+ * attempt is charged to the by_frm blocker and no deep idle is ever entered.
+ * The images are only requested from SPM_detect_open(), from the hibernate
+ * notifier and from the AEE dump path, i.e. everything that loads them lives
+ * in a userspace component that an AOSP based ROM does not ship.  In addition
+ * the request has to happen after init has mounted /vendor, which is long
+ * after the late_initcall that sets this driver up.
+ */
+#define SPM_FW_LOAD_RETRY_MS	1000
+#define SPM_FW_LOAD_RETRIES	120
+static struct delayed_work spm_fw_load_work;
+static int spm_fw_load_retries;
+
+static void spm_fw_load_fn(struct work_struct *work)
+{
+	if (dyna_load_pcm_done)
+		return;
+
+	if (spm_fw_count != 0) {
+		/* Partially loaded: request_firmware() refs are already taken,
+		 * a retry could not fill the holes without leaking them.
+		 */
+		spm_crit("SPM firmware incomplete (%d/%d), SOC idle disabled\n",
+			 spm_fw_count, DYNA_LOAD_PCM_MAX);
+		return;
+	}
+
+	spm_load_pcm_firmware_nodev(LOAD_FW_BY_DEV);
+
+	if (dyna_load_pcm_done) {
+		spm_crit("SPM firmware ready after %d retries, SOC idle enabled\n",
+			 spm_fw_load_retries);
+		return;
+	}
+
+	if (++spm_fw_load_retries >= SPM_FW_LOAD_RETRIES) {
+		spm_crit("SPM firmware not loadable, SOC idle stays blocked by by_frm\n");
+		return;
+	}
+
+	schedule_delayed_work(&spm_fw_load_work, msecs_to_jiffies(SPM_FW_LOAD_RETRY_MS));
 }
 
 int spm_load_firmware_status(void)
@@ -1428,6 +1484,10 @@ int spm_module_late_init(void)
 		goto err2;
 	}
 
+	INIT_DELAYED_WORK(&spm_fw_load_work, spm_fw_load_fn);
+	schedule_delayed_work(&spm_fw_load_work,
+			      msecs_to_jiffies(SPM_FW_LOAD_RETRY_MS));
+
 	return 0;
 
 err2:
@@ -1504,7 +1564,7 @@ void spm_twam_set_mon_type(struct twam_sig *mon)
 		mon_type.sig3 = mon->sig3 & 0x3;
 	}
 }
-EXPORT_SYMBOL(spm_twam_set_mon_type)
+EXPORT_SYMBOL(spm_twam_set_mon_type);
 
 void spm_twam_register_handler(twam_handler_t handler)
 {

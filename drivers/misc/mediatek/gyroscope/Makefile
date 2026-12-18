@@ -9,5 +9,6 @@ obj-$(CONFIG_MTK_LSM6DS3HGY)   +=  lsm6ds3hgy/
 # [yanlin start] Porting sensors
 obj-$(CONFIG_MTK_BMI160_GYRO)   +=  bmi160_gyro/
 obj-$(CONFIG_MTK_LSM6DS3_GYRO)   +=  lsm6ds3-gyro/
+obj-$(CONFIG_MTK_ICM20608D_GYRO)   +=  icm20608d_gyro/
 # [yanlin end]
 endif

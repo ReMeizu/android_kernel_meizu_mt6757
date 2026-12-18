@@ -180,7 +180,7 @@ long port_smem_ioctl(struct ccci_port *port, unsigned int cmd, unsigned long arg
 	unsigned int data;
 	struct ccci_smem_port *smem_port;
 
-	if (port->rx_ch == CCCI_SMEM_CH)
+	if (port->rx_ch != CCCI_SMEM_CH)
 		return ret = -EPERM;
 	switch (cmd) {
 	case CCCI_IOC_SMEM_BASE:

@@ -1042,6 +1042,14 @@ LCM_DRIVER *lcm_driver_list[] = {
 #if defined(HCT_TD4310_DSI_VDO_FHD_AUO_60_BY)
 	&hct_td4310_dsi_vdo_fhd_auo_60_by_lcm_drv,
 #endif
+
+#if defined(D53G_FHD_DSI_CMD_SEC) || defined(CONFIG_MTK_LCM_MEIZU_D53G)
+	&d53g_fhd_dsi_cmd_sec_lcm_drv,
+#endif
+
+#if defined(RM67162_HVGA_VDO_M1791) || defined(CONFIG_MTK_LCM_MEIZU_RM67162)
+	&rm67162_hvga_vdo_m1791_lcm_drv,
+#endif
 };
 
 unsigned char lcm_name_list[][128] = {

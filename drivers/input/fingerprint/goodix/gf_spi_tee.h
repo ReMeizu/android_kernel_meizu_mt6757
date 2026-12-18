@@ -83,6 +83,26 @@ struct gf_ioc_chip_info {
 	u8 reserved[5];
 };
 
+/*
+ * Meizu PRO 7 (pro7s) stock HAL ioctl ABI.
+ *
+ * Decoded from libgf_hal.so and from the stock gf_ioctl() dispatcher,
+ * the same as in the stock kernel. The values
+ * are taken from it.
+ */
+#define GF_C_MODULE_INFO_LEN	13
+
+struct gf_ioc_c_module_info {
+	u8 vendor_id;
+	u8 module_info[GF_C_MODULE_INFO_LEN - 1];
+};
+
+/*
+ * The stock HAL sends _IOW('g', 14, 4) = 0x4004670e from
+ * gf_hal_send_nav_event(). GF_IOC_FTM below is _IOR('g', 14, u8) =
+ * 0x8001670e: only the _IOC direction bit differs, so both commands are
+ * distinct 32-bit values and can be dispatched from the same switch().
+ */
 /* define commands */
 #define GF_IOC_INIT			_IOR(GF_IOC_MAGIC, 0, u8)
 #define GF_IOC_EXIT			_IO(GF_IOC_MAGIC, 1)
@@ -106,6 +126,49 @@ struct gf_ioc_chip_info {
 #define GF_IOC_CHIP_INFO	_IOR(GF_IOC_MAGIC, 13, struct gf_ioc_chip_info)
 /*goodix SMT*/
 #define GF_IOC_FTM		_IOR(GF_IOC_MAGIC, 14, u8)
+
+/*
+ * Stock nav event = _IOW('g', 14, 4) = 0x4004670e, sent from
+ * gf_hal_send_nav_event(). Same _IOC nr as GF_IOC_FTM above, but a
+ * different direction bit, i.e. a different command value.
+ */
+#define GF_IOC_NAV_EVENT	_IOW(GF_IOC_MAGIC, 14, u32)
+
+/* Stock C-module info = _IOW('g', 18, 13) = 0x400d6712. */
+#define GF_IOC_GET_C_MODULE_INFO	_IOW(GF_IOC_MAGIC, 18, \
+				     struct gf_ioc_c_module_info)
+
+/*
+ * Nav event values accepted by the stock gf_nav_event handler; it
+ * rejects anything outside 1..10 and swallows 1/2 (finger up/down).
+ * Keycodes are the exact ones the stock jump table emits.
+ */
+#define GF_NAV_FINGER_UP	1
+#define GF_NAV_FINGER_DOWN	2
+#define GF_NAV_UP		3
+#define GF_NAV_DOWN		4
+#define GF_NAV_LEFT		5
+#define GF_NAV_RIGHT		6
+#define GF_NAV_CLICK		7
+#define GF_NAV_CHAT		8
+#define GF_NAV_SEARCH		9
+#define GF_NAV_VOICE		10
+
+#define GF_NAV_CLICK_KEY	114	/* KEY_VOLUMEDOWN slot, remapped by fp-keys.kl */
+#define GF_NAV_CHAT_KEY		216	/* KEY_CHAT */
+#define GF_NAV_SEARCH_KEY	217	/* KEY_SEARCH */
+#define GF_NAV_VOICE_KEY	115	/* KEY_VOLUMEUP slot, remapped by fp-keys.kl */
+
+/*
+ * Stock gf_key.key ids used by GF_IOC_INPUT_KEY_EVENT. These are
+ * hard-coded numbers in the stock HAL/dispatcher and do NOT follow the
+ * gf_key_event enum above (there, 1 is GF_KEY_HOME; on this board 1 is the
+ * mBack tap that stock reports as KEY_BACK).
+ */
+#define GF_KEY_ID_BACK		1	/* -> KEY_BACK (158) */
+#define GF_KEY_ID_POWER		2	/* -> KEY_POWER (116) */
+#define GF_KEY_ID_CAMERA	5	/* -> KEY_CAMERA (212) */
+#define GF_KEY_ID_F24		6	/* -> KEY_F24 (194) */
 
 
 /* for SPI REE transfer */
@@ -163,7 +226,13 @@ struct gf_device {
 	struct pinctrl_state *pins_miso_spi, *pins_miso_pullhigh, *pins_miso_pulllow;
 	struct pinctrl_state *pins_reset_high, *pins_reset_low;
 #endif
+
+	struct regulator *fp_pwr;
 };
+
+#ifndef CONFIG_GOODIX_SENSOR_TYPE
+#define CONFIG_GOODIX_SENSOR_TYPE "GF5216"
+#endif
 
 /**************************REE SPI******************************/
 

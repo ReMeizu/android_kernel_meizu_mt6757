@@ -93,3 +93,5 @@ obj-$(CONFIG_TOUCHSCREEN_ZFORCE)	+= zforce_ts.o
 obj-$(CONFIG_TOUCHSCREEN_COLIBRI_VF50)	+= colibri-vf50-ts.o
 obj-$(CONFIG_TOUCHSCREEN_ROHM_BU21023)	+= rohm_bu21023.o
 obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TD4322) += synaptics_dsx_td4322/
+obj-$(CONFIG_TOUCHSCREEN_MEIZU_STM_FTS) += meizu_stm_fts/
+obj-$(CONFIG_TOUCHSCREEN_MEIZU_SUB_FTS) += meizu_sub_fts/

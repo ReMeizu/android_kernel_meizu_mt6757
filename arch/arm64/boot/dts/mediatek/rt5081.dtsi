@@ -14,8 +14,21 @@
 	rt5081_pmu_dts {
 		interrupt-controller;
 		#interrupt-cells = <1>;
-		rt,intr_gpio_num = <101>; /* direct defined GPIO num */
-		rt,intr_gpio = <&pio 101 0x0>; /* GPIO */
+		/*
+		 * The RT5081 PMIC IRQ is GPIO4 (EINT4):
+		 *  - stock-boot-dtb.dts:4833-4836 has BOTH rt,intr_gpio_num = <4>
+		 *    and rt,intr_gpio = <&pio 4 0>, and stock /proc/interrupts reads
+		 *    "676: mt-eint 4 Edge rt5081_pmu_irq" (EINT_IRQ_BASE 672 + 4).
+		 *  - CONFIG_MTK_GPIO=y (without CONFIG_MTK_GPIOLIB_STAND) makes
+		 *    rt5081_pmu_i2c.c read rt,intr_gpio_num and pass it directly to
+		 *    mt_gpio_to_irq(pin) where pin is raw 0-based (just like
+		 *    rt5081pd,intr_gpio_num = <0x58> -> mt-eint 88 / IRQ 760).
+		 *  - Previously <101> wired rt5081_pmu_irq to dead mt-eint 101
+		 *    (IRQ 773, count 0), killing attachi and ovpctrl_uvp_d_evt so
+		 *    cable unplug was never detected and USB stayed online=1.
+		 */
+		rt,intr_gpio_num = <4>; /* GPIO4 / EINT4 (stock 0x04) */
+		rt,intr_gpio = <&pio 4 0x0>; /* GPIO */
 		core {
 			compatible = "richtek,rt5081_pmu_core";
 			interrupt-names = "otp", "vdda_ovp", "vdda_uv";
@@ -42,8 +55,9 @@
 			ieoc = <150000>;	/* uA */
 			safety_timer = <12>;	/* hour */
 			dc_wdt = <4000000>;	/* us */
-			ircmp_resistor = <25000>;	/* uohm */
-			ircmp_vclamp = <32000>;		/* uV */
+			/* Stock-boot-dtb.dts:4862-4863 = 0x9c40 / 0x11170 */
+			ircmp_resistor = <40000>;	/* uohm */
+			ircmp_vclamp = <70000>;		/* uV */
 			enable_te;
 			enable_wdt;
 			/* enable_polling; */	/* is this charger needs polling */
@@ -72,7 +86,7 @@
 			/*ldo_vrc = <0>; */ /* to assign this  a value will also set en_vrc = 1 */
 
 			ldo_vrc_lt = <1>; /* 0 : disable; 1: 10 us; 2: 20 us; 3: 40 us */
-			rt5081_ldo {
+			rt5081_ldo_reg: rt5081_ldo {
 				regulator-name = "rt5081_ldo"; /* change name by yourself */
 				regulator-min-microvolt = <1600000>;
 				regulator-max-microvolt = <4000000>; /* max == min then apply_uV = 1 */

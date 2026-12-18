@@ -1587,6 +1587,12 @@ static int mtk_charger_parse_dt(struct charger_manager *info, struct device *dev
 	info->data.ta_ac_12v_input_current = TA_AC_12V_INPUT_CURRENT;
 	info->data.ta_ac_9v_input_current = TA_AC_9V_INPUT_CURRENT;
 	info->data.ta_ac_7v_input_current = TA_AC_7V_INPUT_CURRENT;
+	if (of_property_read_u32(np, "ta_ac_12v_input_current", &val) >= 0)
+		info->data.ta_ac_12v_input_current = val;
+	if (of_property_read_u32(np, "ta_ac_9v_input_current", &val) >= 0)
+		info->data.ta_ac_9v_input_current = val;
+	if (of_property_read_u32(np, "ta_ac_7v_input_current", &val) >= 0)
+		info->data.ta_ac_7v_input_current = val;
 #ifdef TA_12V_SUPPORT
 	info->data.ta_12v_support = true;
 #else
@@ -1970,6 +1976,107 @@ static ssize_t show_ADC_Charger_Voltage(struct device *dev, struct device_attrib
 
 static DEVICE_ATTR(ADC_Charger_Voltage, 0444, show_ADC_Charger_Voltage, NULL);
 
+/*
+ * Stock PRO 7 Standard exposes a "usb_unlimit" node next to pe20/pe30/sw_jeita
+ * (/sys/devices/platform/charger/usb_unlimit, show_usb_unlimit/store_usb_unlimit
+ * in the stock kallsyms). It lifts the USBIF/standard-host 500 mA limit up to
+ * ac_charger_current so the phone can pull full current from a PC port; the
+ * current selection in mtk_switch_charging.c already honours usb_unlimited.
+ */
+static ssize_t show_usb_unlimit(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct charger_manager *pinfo = dev->driver_data;
+
+	return sprintf(buf, "%d\n", pinfo->usb_unlimited);
+}
+
+static ssize_t store_usb_unlimit(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t size)
+{
+	struct charger_manager *pinfo = dev->driver_data;
+	int val = 0;
+
+	if (kstrtoint(buf, 0, &val) < 0)
+		return -EINVAL;
+
+	pinfo->usb_unlimited = (val != 0);
+	pr_debug("%s: usb_unlimited = %d\n", __func__, pinfo->usb_unlimited);
+
+	/* Re-evaluate ichg/aicr right away when a cable is present */
+	if (pinfo->chr_type != CHARGER_UNKNOWN)
+		_mtk_charger_change_current_setting(pinfo);
+	_wake_up_charger(pinfo);
+
+	return size;
+}
+
+static DEVICE_ATTR(usb_unlimit, 0664, show_usb_unlimit, store_usb_unlimit);
+
+/*
+ * Stock "fastcharging" (show_mcharger/store_mcharger in the stock kallsyms) is
+ * the user master switch for PE+ 1.0 (7/9 V) and PE+ 2.0 (8-10 V). Writing 0
+ * disables both algorithms and resets the TA back to 5 V, writing 1 re-arms
+ * them and lets the charger thread redo the TA handshake.
+ */
+static ssize_t show_mcharger(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct charger_manager *pinfo = dev->driver_data;
+
+	return sprintf(buf, "%d\n", pinfo->enable_fastcharging);
+}
+
+static ssize_t store_mcharger(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t size)
+{
+	struct charger_manager *pinfo = dev->driver_data;
+	int val = 0;
+
+	if (kstrtoint(buf, 0, &val) < 0)
+		return -EINVAL;
+
+	if (val != 0) {
+		pinfo->enable_fastcharging = true;
+		/* Let the next run redo the TA handshake from scratch */
+		mtk_pe20_set_to_check_chr_type(pinfo, true);
+		mtk_pe_set_to_check_chr_type(pinfo, true);
+		_wake_up_charger(pinfo);
+		pr_debug("%s: fast charging enabled\n", __func__);
+		return size;
+	}
+
+	pinfo->enable_fastcharging = false;
+
+	/*
+	 * Same sequence as _disable_all_charging() in mtk_switch_charging.c:
+	 * the set_is_enable()/reset_ta_vchr() helpers take pe/pe2.access_lock
+	 * themselves, so they must not be called with that lock held.
+	 */
+	if (mtk_pe20_get_is_enable(pinfo)) {
+		mtk_pe20_set_is_enable(pinfo, false);
+		if (mtk_pe20_get_is_connect(pinfo))
+			mtk_pe20_reset_ta_vchr(pinfo);
+	}
+
+	if (mtk_pe_get_is_enable(pinfo)) {
+		mtk_pe_set_is_enable(pinfo, false);
+		if (mtk_pe_get_is_connect(pinfo))
+			mtk_pe_reset_ta_vchr(pinfo);
+	}
+
+	/* Fall back to the 5 V profile right away when a cable is present */
+	if (pinfo->chr_type != CHARGER_UNKNOWN)
+		_mtk_charger_change_current_setting(pinfo);
+	_wake_up_charger(pinfo);
+
+	pr_debug("%s: fast charging disabled\n", __func__);
+
+	return size;
+}
+
+static DEVICE_ATTR(fastcharging, 0664, show_mcharger, store_mcharger);
+
 /* procfs */
 static int mtk_charger_current_cmd_show(struct seq_file *m, void *data)
 {
@@ -2131,6 +2238,14 @@ static int mtk_charger_setup_files(struct platform_device *pdev)
 	if (ret)
 		goto _out;
 
+	/* Stock fast-charge user controls */
+	ret = device_create_file(&(pdev->dev), &dev_attr_usb_unlimit);
+	if (ret)
+		goto _out;
+	ret = device_create_file(&(pdev->dev), &dev_attr_fastcharging);
+	if (ret)
+		goto _out;
+
 	battery_dir = proc_mkdir("mtk_battery_cmd", NULL);
 	if (!battery_dir) {
 		chr_err("[%s]: mkdir /proc/mtk_battery_cmd failed\n", __func__);
@@ -2182,6 +2297,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	init_waitqueue_head(&info->wait_que);
 	info->polling_interval = CHARGING_INTERVAL;
 	info->enable_dynamic_cv = true;
+	info->enable_fastcharging = true;
 
 	info->chg1_data.thermal_charging_current_limit = -1;
 	info->chg1_data.thermal_input_current_limit = -1;

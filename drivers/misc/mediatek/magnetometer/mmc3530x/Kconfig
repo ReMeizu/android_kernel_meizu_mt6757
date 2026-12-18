@@ -1,0 +1,8 @@
+
+config MTK_MMC3530X
+	bool "MMC3530X for MediaTek package"
+	default n
+	help
+	  Memsic MMC3530X magnetometer, used on Meizu PRO 7 Standard
+	  (M1792L / MT6757CD) on i2c bus 1, address 0x30
+	  (DT node "mediatek,mmc3530").

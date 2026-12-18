@@ -924,6 +924,16 @@ config SND_SOC_RT5509
 	depends on I2C
 	select RT_REGMAP
 
+config SND_SOC_CS43130
+	tristate "Cirrus Logic CS43130 Hi-Fi DAC"
+	depends on I2C
+	help
+	  Cirrus Logic CS43130 Hi-Fi DAC driver for the Meizu PRO 7 Standard
+	  (Helio P25 / MT6757CD). The codec sits on i2c-2 at address 0x30 and
+	  provides the "cs43130-hifi" headphone playback DAI (card index 31).
+
+	  To compile this driver as a module, choose M here.
+
 endmenu
 
 config SND_SOC_MAX98926
@@ -933,3 +943,12 @@ config SND_SOC_MAX98926
 	  for max98926 codec,enable this config will
 	  add max98926 codec driver.
 
+
+config SND_SOC_TFA98XX_PRO7S
+	tristate "NXP TFA98xx smart amplifier (Meizu PRO 7)"
+	depends on I2C
+	help
+	  NXP TFA98xx speaker amplifier driver for the Meizu PRO 7 Standard
+	  (Helio P25 / MT6757CD). Full NXP reference driver (version 2.10.2,
+	  from LineageOS android_kernel_oneplus_msm8998 e25ee12) with DSP
+	  container loading.

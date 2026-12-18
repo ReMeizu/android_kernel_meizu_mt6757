@@ -190,6 +190,15 @@ static enum power_supply_property battery_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	/* Add for health@2.1 / BatteryStats */
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CURRENT_AVG,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 	/* Add for Battery Service */
 	POWER_SUPPLY_PROP_batt_vol,
 	POWER_SUPPLY_PROP_batt_temp,
@@ -296,11 +305,99 @@ void battery_update_psd(struct battery_data *bat_data)
 	bat_data->BAT_ChargerVoltage = battery_get_vbus();
 }
 
+/*
+ * Charger limits reported through the "battery" power supply
+ * (POWER_SUPPLY_PROP_CURRENT_MAX / VOLTAGE_MAX). Android's health HAL and
+ * BatteryService use them for the "Max charging current/voltage" fields, they
+ * used to be hard 0 because neither property existed.
+ *
+ * The live values come from the charger IC; the board defaults from
+ * mach/mtk_charger_init.h are only a fallback for the window before the
+ * charger and its algorithm have run once.
+ */
+static struct charger_device *bat_chg_dev;
+
+static void battery_get_charger_limits(u32 *ichg_ua, u32 *cv_uv)
+{
+	struct charger_device *chg_dev = bat_chg_dev;
+	u32 ichg = 0, cv = 0;
+
+	if (!chg_dev) {
+		chg_dev = get_charger_by_name("primary_chg");
+		bat_chg_dev = chg_dev;
+	}
+
+	if (chg_dev) {
+		if (charger_dev_get_charging_current(chg_dev, &ichg) < 0)
+			ichg = 0;
+		if (charger_dev_get_constant_voltage(chg_dev, &cv) < 0)
+			cv = 0;
+	}
+
+	*ichg_ua = ichg ? ichg : AC_CHARGER_CURRENT;
+	*cv_uv = cv ? cv : BATTERY_CV;
+}
+
+static int battery_get_from_bq27532(enum power_supply_property psp,
+				    union power_supply_propval *val)
+{
+	struct power_supply *bq;
+	union power_supply_propval tmp;
+	int ret = -ENODEV;
+
+	bq = power_supply_get_by_name("bq27532-battery");
+	if (!bq)
+		return -ENODEV;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+	case POWER_SUPPLY_PROP_CAPACITY:
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+	case POWER_SUPPLY_PROP_TEMP:
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
+		ret = power_supply_get_property(bq, psp, val);
+		break;
+	/*
+	 * charge_counter / charge_full: the gauge already reports micro-Ah
+	 * through CHARGE_NOW / CHARGE_FULL, which is exactly what
+	 * POWER_SUPPLY_PROP_CHARGE_COUNTER / CHARGE_FULL have to be.
+	 */
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		ret = power_supply_get_property(bq, POWER_SUPPLY_PROP_CHARGE_NOW,
+						val);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		ret = power_supply_get_property(bq, POWER_SUPPLY_PROP_CHARGE_FULL,
+						val);
+		break;
+	case POWER_SUPPLY_PROP_batt_vol:
+		ret = power_supply_get_property(bq, POWER_SUPPLY_PROP_VOLTAGE_NOW, &tmp);
+		if (!ret)
+			val->intval = tmp.intval / 1000;
+		break;
+	case POWER_SUPPLY_PROP_batt_temp:
+		ret = power_supply_get_property(bq, POWER_SUPPLY_PROP_TEMP, &tmp);
+		if (!ret)
+			val->intval = tmp.intval;
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	power_supply_put(bq);
+	return ret;
+}
+
 static int battery_get_property(struct power_supply *psy,
 				enum power_supply_property psp, union power_supply_propval *val)
 {
 	int ret = 0;
 	struct battery_data *data = container_of(psy->desc, struct battery_data, psd);
+
+	if (battery_get_from_bq27532(psp, val) == 0)
+		return 0;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -317,6 +414,25 @@ static int battery_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = data->BAT_CAPACITY;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = data->BAT_batt_vol * 1000;
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		val->intval = data->BAT_batt_temp * 10;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		val->intval = data->BAT_BatteryAverageCurrent * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		{
+			u32 ichg_ua = 0, cv_uv = 0;
+
+			battery_get_charger_limits(&ichg_ua, &cv_uv);
+			val->intval = (psp == POWER_SUPPLY_PROP_CURRENT_MAX) ?
+					ichg_ua : cv_uv;
+		}
 		break;
 	case POWER_SUPPLY_PROP_batt_vol:
 		val->intval = data->BAT_batt_vol;
@@ -4043,6 +4159,58 @@ unsigned int get_Call_State(void)
 }
 /* [lidebiao end]*/
 
+/*
+ * User charge limit for Pro7Parts: /sys/class/power_supply/battery/charging_enabled
+ *   1 (default) = charging allowed
+ *   0           = pause battery charging, USB/ADB stays up
+ *
+ * The flag lives in the charger driver (rt5081_pmu_charger.c) and is checked in
+ * rt5081_enable_charging(), so charger_thread, plug-in handling and the PE+/
+ * PE+20 handshakes cannot re-enable charging behind the user's back.
+ */
+#if IS_ENABLED(CONFIG_RT5081_PMU_CHARGER)
+extern bool rt5081_charger_charge_enabled(void);
+extern int rt5081_charger_set_charge_enabled(bool en);
+#endif
+
+static ssize_t show_charging_enabled(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+#if IS_ENABLED(CONFIG_RT5081_PMU_CHARGER)
+	return sprintf(buf, "%d\n", rt5081_charger_charge_enabled() ? 1 : 0);
+#else
+	return sprintf(buf, "1\n");
+#endif
+}
+
+static ssize_t store_charging_enabled(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t size)
+{
+	unsigned long val = 0;
+	int ret;
+
+	ret = kstrtoul(buf, 10, &val);
+	if (ret)
+		return ret;
+
+#if IS_ENABLED(CONFIG_RT5081_PMU_CHARGER)
+	ret = rt5081_charger_set_charge_enabled(val ? true : false);
+	if (ret < 0)
+		return ret;
+#else
+	return -ENODEV;
+#endif
+
+	/* Refresh status/capacity so BatteryService sees the change at once */
+	battery_update(&battery_main);
+
+	return size;
+}
+
+static DEVICE_ATTR(charging_enabled, 0664, show_charging_enabled,
+		   store_charging_enabled);
+
 static int battery_callback(struct notifier_block *nb, unsigned long event, void *v)
 {
 	bm_err("battery_callback:%ld\n", event);
@@ -4407,6 +4575,10 @@ static int battery_probe(struct platform_device *dev)
 		return ret;
 	}
 	bm_err("[BAT_probe] power_supply_register Battery Success !!\n");
+	ret = device_create_file(&(battery_main.psy->dev),
+				 &dev_attr_charging_enabled);
+	if (ret)
+		bm_err("[BAT_probe] create charging_enabled failed: %d\n", ret);
 	ret = device_create_file(&(dev->dev), &dev_attr_Battery_Temperature);
 
 	wake_lock_init(&battery_lock, WAKE_LOCK_SUSPEND, "battery wakelock");

@@ -1295,9 +1295,30 @@ int disp_lcm_set_backlight(struct disp_lcm_handle *plcm, void *handle, int level
 	}
 }
 
+/*
+ * Panel private control channel. The LCM_DRV_IOCTL_CMD numbers below 0x100 are
+ * MTK's (only LCM_DRV_IOCTL_ENABLE_CMD_MODE is declared today); 0x200+ are the
+ * Meizu panel commands mirrored in disp_lcm.h. The caller owns the display
+ * locks: this helper must never be used to poke a powered-down DSI path, see
+ * primary_display_set_hbm()/set_acl()/set_lut() for the sleep-safe wrapper.
+ */
 int disp_lcm_ioctl(struct disp_lcm_handle *plcm, LCM_IOCTL ioctl, unsigned int arg)
 {
-	return 0;
+	LCM_DRIVER *lcm_drv = NULL;
+
+	DISPFUNC();
+	if (_is_lcm_inited(plcm)) {
+		lcm_drv = plcm->drv;
+		if (lcm_drv->ioctl)
+			return lcm_drv->ioctl((LCM_DRV_IOCTL_CMD)ioctl, arg);
+
+		DISPERR("FATAL ERROR, lcm_drv->ioctl is null\n");
+		return -1;
+	}
+	{
+		DISPERR("lcm_drv is null\n");
+		return -1;
+	}
 }
 
 int disp_lcm_is_inited(struct disp_lcm_handle *plcm)

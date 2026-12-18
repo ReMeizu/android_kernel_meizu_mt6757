@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/regulator/consumer.h>
 
 #include <dt-bindings/input/ti-drv260x.h>
@@ -92,6 +93,34 @@
 #define DRV260X_RT_PLAYBACK			0x05
 #define DRV260X_DIAGNOSTICS			0x06
 #define DRV260X_AUTO_CAL			0x07
+
+/*
+ * STATUS register (0x00) part id, the stock Meizu driver
+ * (drv2604_probe) masks bit 7:5 and accepts 0x60 (DRV2604) or 0x80
+ * (DRV2605), retrying four times with a 1 ms sleep in between. DRV2604 has
+ * no ROM waveform library and no sequencer, so every playback is RTP - see
+ * the stock kernel
+ */
+#define DRV260X_STATUS_ID_MASK		0xe0
+#define DRV260X_ID_DRV2604		0x60
+#define DRV260X_ID_DRV2605		0x80
+#define DRV260X_ID_RETRIES		4
+
+/*
+ * Meizu PRO 7 (pro7s) LRA0825 tuning, the stock `init_sequence` at
+ * 0xffffffc000ce0980 writes exactly these (reg, val) pairs after resetting
+ * 0x01..0x10 to zero. No auto-calibration is ever run: 0x18/0x19 are
+ * pre-calibrated constants and the actuator is driven in RTP mode.
+ */
+#define DRV260X_MEIZU_RATED_VOLT	0x16	/* ~0.48 Vrms */
+#define DRV260X_MEIZU_OD_CLAMP_VOLT	0x23	/* ~0.77 Vrms */
+#define DRV260X_MEIZU_CAL_COMP		0x88
+#define DRV260X_MEIZU_CAL_BACK_EMF	0xab
+#define DRV260X_MEIZU_FEEDBACK_CTRL	0xb6	/* LRA + brake/loop/bemf */
+#define DRV260X_MEIZU_CTRL1		0x93
+#define DRV260X_MEIZU_CTRL2		0xf5
+#define DRV260X_MEIZU_CTRL3		0x80
+#define DRV260X_MEIZU_CTRL4		0x30
 
 /* Audio to Haptics Control */
 #define DRV260X_AUDIO_HAPTICS_PEAK_10MS		(0 << 2)
@@ -202,6 +231,8 @@ struct drv260x_data {
 	u32 library;
 	int rated_voltage;
 	int overdrive_voltage;
+	u8 chip_id;		/* STATUS[7:5]: 0x60 = DRV2604, 0x80 = DRV2605 */
+	bool meizu_lra;		/* apply the stock LRA0825 tuning */
 };
 
 static const struct reg_default drv260x_reg_defs[] = {
@@ -337,6 +368,25 @@ static const struct reg_sequence drv260x_lra_init_regs[] = {
 	{ DRV260X_CTRL4, DRV260X_AUTOCAL_TIME_500MS },
 };
 
+/*
+ * Byte for byte the stock Meizu init_sequence (FLYME_HIFI_MBACK_*
+ * 4.4), except that MODE is programmed to RTP playback instead of standby,
+ * because this driver drives the actuator from the input-FF worker and
+ * skips the stock auto-calibration entirely.
+ */
+static const struct reg_sequence drv260x_meizu_lra0825_regs[] = {
+	{ DRV260X_MODE, DRV260X_RT_PLAYBACK },
+	{ DRV260X_RATED_VOLT, DRV260X_MEIZU_RATED_VOLT },
+	{ DRV260X_OD_CLAMP_VOLT, DRV260X_MEIZU_OD_CLAMP_VOLT },
+	{ DRV260X_CAL_COMP, DRV260X_MEIZU_CAL_COMP },
+	{ DRV260X_CAL_BACK_EMF, DRV260X_MEIZU_CAL_BACK_EMF },
+	{ DRV260X_FEEDBACK_CTRL, DRV260X_MEIZU_FEEDBACK_CTRL },
+	{ DRV260X_CTRL1, DRV260X_MEIZU_CTRL1 },
+	{ DRV260X_CTRL2, DRV260X_MEIZU_CTRL2 },
+	{ DRV260X_CTRL3, DRV260X_MEIZU_CTRL3 },
+	{ DRV260X_CTRL4, DRV260X_MEIZU_CTRL4 },
+};
+
 static const struct reg_sequence drv260x_erm_cal_regs[] = {
 	{ DRV260X_MODE, DRV260X_AUTO_CAL },
 	{ DRV260X_A_TO_V_MIN_INPUT, DRV260X_AUDIO_HAPTICS_MIN_IN_VOLT },
@@ -352,10 +402,89 @@ static const struct reg_sequence drv260x_erm_cal_regs[] = {
 	{ DRV260X_CTRL4, DRV260X_AUTOCAL_TIME_500MS },
 };
 
+/*
+ * Mirrored from the stock drv2604_probe(): read STATUS (0x00), mask
+ * 0xe0, four attempts with a 1 ms sleep. Only used to report the part and
+ * to recognise the DRV2604, whose lack of a ROM library forces RTP.
+ */
+static int drv260x_read_chip_id(struct drv260x_data *haptics)
+{
+	unsigned int val;
+	int i, error;
+
+	haptics->chip_id = 0;
+
+	for (i = 0; i < DRV260X_ID_RETRIES; i++) {
+		error = regmap_read(haptics->regmap, DRV260X_STATUS, &val);
+		if (!error) {
+			val &= DRV260X_STATUS_ID_MASK;
+			if (val == DRV260X_ID_DRV2604 ||
+			    val == DRV260X_ID_DRV2605) {
+				haptics->chip_id = val;
+				break;
+			}
+		}
+		usleep_range(1000, 1000);
+	}
+
+	if (haptics->chip_id == DRV260X_ID_DRV2604)
+		dev_info(&haptics->client->dev,
+			 "drv260x driver found: DRV2604 (RTP only, no ROM library)\n");
+	else if (haptics->chip_id == DRV260X_ID_DRV2605)
+		dev_info(&haptics->client->dev,
+			 "drv260x driver found: DRV2605\n");
+	else
+		dev_warn(&haptics->client->dev,
+			 "drv260x device ID get failed after %d attempts\n",
+			 DRV260X_ID_RETRIES);
+
+	return haptics->chip_id ? 0 : -ENODEV;
+}
+
+/*
+ * The stock PRO 7 DT node is "motor@5a" with compatible "ti, drv260x" (the
+ * leading space is a stock bug); the fleet DTS lists "ti,drv2604" and
+ * "ti,drv260x". Any of them, or a silicon DRV2604, selects the LRA0825
+ * tuning - but only in LRA mode, an ERM actuator keeps the TI defaults.
+ */
+static bool drv260x_use_meizu_lra(struct drv260x_data *haptics,
+				  struct device_node *np)
+{
+	bool dt_match;
+
+	if (haptics->mode == DRV260X_ERM_MODE)
+		return false;
+
+	dt_match = np && (of_device_is_compatible(np, "ti, drv260x") ||
+			  of_device_is_compatible(np, "ti,drv260x") ||
+			  of_device_is_compatible(np, "ti,drv2604"));
+
+	return dt_match || haptics->chip_id == DRV260X_ID_DRV2604;
+}
+
 static int drv260x_init(struct drv260x_data *haptics)
 {
 	int error;
 	unsigned int cal_buf;
+
+	if (haptics->meizu_lra) {
+		error = regmap_register_patch(haptics->regmap,
+					      drv260x_meizu_lra0825_regs,
+					      ARRAY_SIZE(drv260x_meizu_lra0825_regs));
+		if (error) {
+			dev_err(&haptics->client->dev,
+				"Failed to write Meizu LRA0825 registers: %d\n",
+				error);
+			return error;
+		}
+
+		/* Stock never runs auto-cal on this actuator, and the
+		 * sequencer/library fields stay unused (DRV2604 has none).
+		 */
+		dev_info(&haptics->client->dev,
+			 "applied Meizu LRA0825 tuning (RTP, no auto-cal)\n");
+		return 0;
+	}
 
 	error = regmap_write(haptics->regmap,
 			     DRV260X_RATED_VOLT, haptics->rated_voltage);
@@ -478,15 +607,16 @@ static int drv260x_parse_dt(struct device *dev,
 
 	error = of_property_read_u32(np, "mode", &haptics->mode);
 	if (error) {
-		dev_err(dev, "%s: No entry for mode\n", __func__);
-		return error;
+		dev_info(dev, "%s: No entry for mode, defaulting to LRA\n",
+			 __func__);
+		haptics->mode = DRV260X_LRA_MODE;
 	}
 
 	error = of_property_read_u32(np, "library-sel", &haptics->library);
 	if (error) {
-		dev_err(dev, "%s: No entry for library selection\n",
-			__func__);
-		return error;
+		dev_info(dev, "%s: No entry for library-sel, defaulting to LRA\n",
+			 __func__);
+		haptics->library = DRV260X_LIB_LRA;
 	}
 
 	error = of_property_read_u32(np, "vib-rated-mv", &voltage);
@@ -521,7 +651,7 @@ static int drv260x_probe(struct i2c_client *client,
 	if (!haptics)
 		return -ENOMEM;
 
-	haptics->rated_voltage = DRV260X_DEF_OD_CLAMP_VOLT;
+	haptics->overdrive_voltage = DRV260X_DEF_OD_CLAMP_VOLT;
 	haptics->rated_voltage = DRV260X_DEF_RATED_VOLT;
 
 	if (pdata) {
@@ -572,6 +702,18 @@ static int drv260x_probe(struct i2c_client *client,
 		return -EINVAL;
 	}
 
+	{
+		struct pinctrl *pctl = devm_pinctrl_get(&client->dev);
+
+		if (!IS_ERR_OR_NULL(pctl)) {
+			struct pinctrl_state *st;
+
+			st = pinctrl_lookup_state(pctl, "high_cfg");
+			if (!IS_ERR_OR_NULL(st))
+				pinctrl_select_state(pctl, st);
+		}
+	}
+
 	haptics->regulator = devm_regulator_get(&client->dev, "vbat");
 	if (IS_ERR(haptics->regulator)) {
 		error = PTR_ERR(haptics->regulator);
@@ -592,7 +734,6 @@ static int drv260x_probe(struct i2c_client *client,
 	}
 
 	haptics->input_dev->name = "drv260x:haptics";
-	haptics->input_dev->dev.parent = client->dev.parent;
 	haptics->input_dev->close = drv260x_close;
 	input_set_drvdata(haptics->input_dev, haptics);
 	input_set_capability(haptics->input_dev, EV_FF, FF_RUMBLE);
@@ -617,6 +758,12 @@ static int drv260x_probe(struct i2c_client *client,
 			error);
 		return error;
 	}
+
+	/* Non fatal: an unreadable STATUS register only loses the part id,
+	 * the tuning below then depends on the DT compatible alone.
+	 */
+	drv260x_read_chip_id(haptics);
+	haptics->meizu_lra = drv260x_use_meizu_lra(haptics, client->dev.of_node);
 
 	error = drv260x_init(haptics);
 	if (error) {
@@ -701,6 +848,8 @@ static SIMPLE_DEV_PM_OPS(drv260x_pm_ops, drv260x_suspend, drv260x_resume);
 
 static const struct i2c_device_id drv260x_id[] = {
 	{ "drv2605l", 0 },
+	{ "drv260x", 0 },
+	{ " drv260x", 0 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, drv260x_id);
@@ -711,6 +860,8 @@ static const struct of_device_id drv260x_of_match[] = {
 	{ .compatible = "ti,drv2604l", },
 	{ .compatible = "ti,drv2605", },
 	{ .compatible = "ti,drv2605l", },
+	{ .compatible = "ti,drv260x", },
+	{ .compatible = "ti, drv260x", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, drv260x_of_match);

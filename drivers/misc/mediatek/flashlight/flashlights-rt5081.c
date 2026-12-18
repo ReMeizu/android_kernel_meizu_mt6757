@@ -50,6 +50,10 @@
 
 #define RT5081_NAME "flashlights-rt5081"
 
+/* provided by flashlight-core.c, used to publish the dual tone torch attrs */
+extern int flashlight_core_create_file(struct device_attribute *attr);
+extern void flashlight_core_remove_file(struct device_attribute *attr);
+
 /* define channel, level */
 #define RT5081_CHANNEL_NUM 2
 #define RT5081_CHANNEL_CH1 0
@@ -112,6 +116,20 @@ static int rt5081_en_ch1;
 static int rt5081_en_ch2;
 static int rt5081_level_ch1;
 static int rt5081_level_ch2;
+/*
+ * Last scenario passed to rt5081_set_scenario(): the camera HAL requests
+ * FLASHLIGHT_SCENARIO_CAMERA, the system torch path requests the flashlight
+ * (non camera) one. The dual LED mirror below is only allowed outside camera
+ * scenarios, so this has to be remembered.
+ */
+static int rt5081_scenario;
+
+/*
+ * torch level requested through the dual tone torch sysfs (flash1 / flash2),
+ * 0 means off, 1..RT5081_LEVEL_TORCH means torch level (value - 1).
+ * Protected by rt5081_mutex.
+ */
+static int rt5081_dual_torch_level[RT5081_CHANNEL_NUM];
 
 static int rt5081_is_charger_ready(void)
 {
@@ -153,6 +171,63 @@ static int rt5081_verify_level(int level)
 	return level;
 }
 
+int rt5081_set_level_ch2(int level);
+
+/*
+ * Dual LED system torch.
+ *
+ * (live k43-v2 torch trace, wave5-probe/02-torch-ioctl.txt): Android's
+ * torch sends FLASH_IOC_SET_ONOFF for *both* channels but only lights one of
+ * them - CH1 (RT5081_CHANNEL_CH1) gets duty 6 while CH2 gets duty 0, so the
+ * warm LED runs at a bright torch step and the cool LED is enabled at a
+ * level that emits nothing. Both LEDs are proven good through the sysfs
+ * torch, so this board has a two LED torch that userspace drives as one.
+ *
+ * When the *system* torch turns on, mirror the CH1 torch step onto CH2 so
+ * both LEDs shine together. Guard rails:
+ *  - camera scenarios (FLASHLIGHT_SCENARIO_CAMERA_MASK) are skipped, so the
+ *    camera AWB/strobe/flash behaviour stays exactly as stock;
+ *  - only RT5081_ENABLE (torch) triggers it; RT5081_ENABLE_FLASH (strobe)
+ *    and the rt5081_strobe_store() path never do;
+ *  - the manual flash1/flash2 sysfs controls drive flashlight_set_mode()
+ *    directly and never come through rt5081_enable();
+ *  - the mirrored step comes from rt5081_level_ch1, i.e. from the hardware
+ *    torch table rt5081_torch_level[] (never the strobe table), so both
+ *    channels stay at continuous-torch current.
+ *
+ * Called with rt5081_mutex held, before the channels are driven.
+ */
+static void rt5081_torch_mirror_ch2(void)
+{
+	if (rt5081_scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK)
+		return;
+
+	/* CH1 is the channel the system torch drives */
+	if (rt5081_en_ch1 != RT5081_ENABLE)
+		return;
+
+	/* CH2 already has its own non zero torch level: leave it alone */
+	if (rt5081_en_ch2 == RT5081_ENABLE && rt5081_level_ch2 != 0)
+		return;
+
+	if (rt5081_level_ch1 <= 0)
+		return;
+
+	/*
+	 * An explicit flash1/flash2 sysfs torch owns the LEDs while it is set -
+	 * those two controls must keep driving one LED each.
+	 */
+	if (rt5081_dual_torch_level[RT5081_CHANNEL_CH1] ||
+			rt5081_dual_torch_level[RT5081_CHANNEL_CH2])
+		return;
+
+	fl_info("mirroring torch duty %d to channel 2 for the dual LED\n",
+			rt5081_level_ch1);
+
+	rt5081_set_level_ch2(rt5081_level_ch1);
+	rt5081_en_ch2 = RT5081_ENABLE;
+}
+
 /* flashlight enable function */
 static int rt5081_enable(void)
 {
@@ -163,6 +238,8 @@ static int rt5081_enable(void)
 		fl_err("Failed to enable since no flashlight device.\n");
 		return -1;
 	}
+
+	rt5081_torch_mirror_ch2();
 
 	/* set flash mode if any channel is flash mode */
 	if ((rt5081_en_ch1 == RT5081_ENABLE_FLASH)
@@ -202,6 +279,10 @@ static int rt5081_disable(void)
 	/* disable channel 1 and channel 2 */
 	ret |= flashlight_set_mode(flashlight_dev_ch1, FLASHLIGHT_MODE_OFF);
 	ret |= flashlight_set_mode(flashlight_dev_ch2, FLASHLIGHT_MODE_OFF);
+
+	/* both channels are off now, so the sysfs torch state is off too */
+	rt5081_dual_torch_level[RT5081_CHANNEL_CH1] = 0;
+	rt5081_dual_torch_level[RT5081_CHANNEL_CH2] = 0;
 
 	if (ret < 0)
 		fl_err("Failed to disable.\n");
@@ -264,10 +345,119 @@ static int rt5081_set_level(int channel, int level)
 	return 0;
 }
 
+/******************************************************************************
+ * Dual tone torch sysfs (flash1 / flash2)
+ *
+ * Torch mode only: FLASHLIGHT_MODE_FLASH (strobe) is never requested here, so
+ * the camera strobe path stays untouched. Each store holds rt5081_mutex, which
+ * is also taken by the camera HAL ioctl path, so the two never race.
+ *****************************************************************************/
+static struct flashlight_device *rt5081_dual_torch_dev(int channel)
+{
+	return (channel == RT5081_CHANNEL_CH1) ?
+		flashlight_dev_ch1 : flashlight_dev_ch2;
+}
+
+/* caller must hold rt5081_mutex */
+static int rt5081_dual_torch_apply(int channel)
+{
+	struct flashlight_device *dev = rt5081_dual_torch_dev(channel);
+	int ret;
+
+	if (!dev) {
+		fl_err("Failed to set torch since no flashlight device.\n");
+		return -ENODEV;
+	}
+
+	/* nothing lit anymore, release both channels and the power path */
+	if (!rt5081_dual_torch_level[RT5081_CHANNEL_CH1] &&
+			!rt5081_dual_torch_level[RT5081_CHANNEL_CH2])
+		return rt5081_disable();
+
+	/* only the channel written by the user is driven, the other one is
+	 * left alone so a camera torch on it keeps working
+	 */
+	if (!rt5081_dual_torch_level[channel])
+		return flashlight_set_mode(dev, FLASHLIGHT_MODE_OFF);
+
+	ret = flashlight_set_torch_brightness(dev,
+			rt5081_torch_level[rt5081_dual_torch_level[channel] - 1]);
+	ret |= flashlight_set_mode(dev, FLASHLIGHT_MODE_TORCH);
+	if (ret < 0)
+		fl_err("Failed to set torch level %d on channel %d.\n",
+				rt5081_dual_torch_level[channel], channel);
+
+	return ret;
+}
+
+static ssize_t rt5081_dual_torch_show(int channel, char *buf)
+{
+	int level;
+
+	mutex_lock(&rt5081_mutex);
+	level = rt5081_dual_torch_level[channel];
+	mutex_unlock(&rt5081_mutex);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", level);
+}
+
+static ssize_t rt5081_dual_torch_store(int channel, const char *buf,
+		size_t size)
+{
+	unsigned int val;
+	int ret;
+
+	/* 0: off, 1..RT5081_LEVEL_TORCH: torch level (value - 1) */
+	ret = kstrtouint(buf, 10, &val);
+	if (ret)
+		return ret;
+
+	if (val > RT5081_LEVEL_TORCH)
+		val = RT5081_LEVEL_TORCH;
+
+	mutex_lock(&rt5081_mutex);
+	rt5081_dual_torch_level[channel] = (int)val;
+	ret = rt5081_dual_torch_apply(channel);
+	mutex_unlock(&rt5081_mutex);
+
+	if (ret < 0)
+		return ret;
+
+	return size;
+}
+
+static ssize_t rt5081_flash1_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return rt5081_dual_torch_show(RT5081_CHANNEL_CH1, buf);
+}
+
+static ssize_t rt5081_flash1_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	return rt5081_dual_torch_store(RT5081_CHANNEL_CH1, buf, size);
+}
+
+static ssize_t rt5081_flash2_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return rt5081_dual_torch_show(RT5081_CHANNEL_CH2, buf);
+}
+
+static ssize_t rt5081_flash2_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	return rt5081_dual_torch_store(RT5081_CHANNEL_CH2, buf, size);
+}
+
+static DEVICE_ATTR(flash1, 0660, rt5081_flash1_show, rt5081_flash1_store);
+static DEVICE_ATTR(flash2, 0660, rt5081_flash2_show, rt5081_flash2_store);
+
 static int rt5081_set_scenario(int scenario)
 {
 	/* set decouple mode */
 	rt5081_decouple_mode = scenario & FLASHLIGHT_SCENARIO_DECOUPLE_MASK;
+	rt5081_scenario = scenario;
 
 	/* notify charger to increase or decrease voltage */
 	if (!flashlight_charger_consumer) {
@@ -304,6 +494,14 @@ static int rt5081_init(void)
 	/* clear decouple mode */
 	rt5081_decouple_mode = FLASHLIGHT_SCENARIO_COUPLE;
 
+	/*
+	 * A fresh session starts outside the camera scenario: the camera HAL
+	 * sets FLASHLIGHT_SCENARIO_CAMERA explicitly after set_driver(), while
+	 * the system torch never does. Without this a camera flash would leave
+	 * the mirror disabled for the next system torch.
+	 */
+	rt5081_scenario = FLASHLIGHT_SCENARIO_FLASHLIGHT | FLASHLIGHT_SCENARIO_COUPLE;
+
 	/* clear charger status */
 	is_decrease_voltage = 0;
 
@@ -319,6 +517,7 @@ static int rt5081_uninit(void)
 
 	/* clear decouple mode */
 	rt5081_decouple_mode = FLASHLIGHT_SCENARIO_COUPLE;
+	rt5081_scenario = FLASHLIGHT_SCENARIO_FLASHLIGHT | FLASHLIGHT_SCENARIO_COUPLE;
 
 	/* clear charger status */
 	is_decrease_voltage = 0;
@@ -333,13 +532,17 @@ static int rt5081_uninit(void)
 static void rt5081_work_disable_ch1(struct work_struct *data)
 {
 	fl_dbg("ht work queue callback\n");
+	mutex_lock(&rt5081_mutex);
 	rt5081_disable();
+	mutex_unlock(&rt5081_mutex);
 }
 
 static void rt5081_work_disable_ch2(struct work_struct *data)
 {
 	fl_dbg("lt work queue callback\n");
+	mutex_lock(&rt5081_mutex);
 	rt5081_disable();
+	mutex_unlock(&rt5081_mutex);
 }
 
 static enum hrtimer_restart rt5081_timer_func_ch1(struct hrtimer *timer)
@@ -471,7 +674,9 @@ static int rt5081_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_DUTY:
 		fl_dbg("FLASH_IOC_SET_DUTY(%d): %d\n",
 				channel, (int)fl_arg->arg);
+		mutex_lock(&rt5081_mutex);
 		rt5081_set_level(channel, fl_arg->arg);
+		mutex_unlock(&rt5081_mutex);
 		break;
 
 	case FLASH_IOC_SET_SCENARIO:
@@ -483,7 +688,9 @@ static int rt5081_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_ONOFF:
 		fl_dbg("FLASH_IOC_SET_ONOFF(%d): %d\n",
 				channel, (int)fl_arg->arg);
+		mutex_lock(&rt5081_mutex);
 		rt5081_operate(channel, fl_arg->arg);
+		mutex_unlock(&rt5081_mutex);
 		break;
 
 	case FLASH_IOC_IS_CHARGER_READY:
@@ -618,6 +825,14 @@ static int rt5081_probe(struct platform_device *pdev)
 		return -EFAULT;
 	}
 
+	/* dual tone torch sysfs, kept non fatal: camera torch must still work */
+	if (flashlight_core_create_file(&dev_attr_flash1)) {
+		fl_err("Failed to create flash1 device file.\n");
+	} else if (flashlight_core_create_file(&dev_attr_flash2)) {
+		fl_err("Failed to create flash2 device file.\n");
+		flashlight_core_remove_file(&dev_attr_flash1);
+	}
+
 	fl_dbg("Probe done.\n");
 
 	return 0;
@@ -630,6 +845,10 @@ static int rt5081_remove(struct platform_device *pdev)
 	/* flush work queue */
 	flush_work(&rt5081_work_ch1);
 	flush_work(&rt5081_work_ch2);
+
+	/* remove dual tone torch device files */
+	flashlight_core_remove_file(&dev_attr_flash1);
+	flashlight_core_remove_file(&dev_attr_flash2);
 
 	/* unregister flashlight operations */
 	flashlight_dev_unregister(RT5081_NAME);

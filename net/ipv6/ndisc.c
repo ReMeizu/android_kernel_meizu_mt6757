@@ -188,7 +188,8 @@ static struct nd_opt_hdr *ndisc_next_option(struct nd_opt_hdr *cur,
 static inline int ndisc_is_useropt(struct nd_opt_hdr *opt)
 {
 	return opt->nd_opt_type == ND_OPT_RDNSS ||
-		opt->nd_opt_type == ND_OPT_DNSSL;
+		opt->nd_opt_type == ND_OPT_DNSSL ||
+		opt->nd_opt_type == ND_OPT_CAPTIVE_PORTAL;
 }
 
 static struct nd_opt_hdr *ndisc_next_useropt(struct nd_opt_hdr *cur,
@@ -1156,9 +1157,6 @@ static void ndisc_router_discovery(struct sk_buff *skb)
 		in6_dev->if_flags |= IF_RA_RCVD;
 	}
 
-	/*add for VzW feature : remove IF_RS_VZW_SENT flag*/
-	if (in6_dev->if_flags & IF_RS_VZW_SENT)
-		in6_dev->if_flags &= ~IF_RS_VZW_SENT;
 	/*
 	 * Remember the managed/otherconf flags from most recently
 	 * received RA message (RFC 2462) -- yoshfuji
@@ -1246,23 +1244,8 @@ static void ndisc_router_discovery(struct sk_buff *skb)
 		rt->rt6i_flags = (rt->rt6i_flags & ~RTF_PREF_MASK) | RTF_PREF(pref);
 	}
 
-	if (rt) {
-		/*mtk10127 change
-		 *if route lifetime carried by RA msg equals to 0xFFFF, considering it as infinite
-		 * route lifetime and cleaning route expires. Otherwise, setting route expires
-		 * according to the lifetime value.
-		*/
-		if (lifetime == 0xffff) {
-			rt6_clean_expires(rt);
-			pr_info("[mtk_net]RA: %s, rt %p, clean route expires since lifetime %d infinite\n",
-				__func__, rt, lifetime);
-		} else {
-			rt6_set_expires(rt, jiffies + HZ * lifetime);
-			pr_info("[mtk_net]RA: %s, rt %p, set route expires since lifetime %d finite\n",
-				__func__, rt, lifetime);
-		}
-	}
-
+	if (rt)
+		rt6_set_expires(rt, jiffies + (HZ * lifetime));
 	if (in6_dev->cnf.accept_ra_min_hop_limit < 256 &&
 	    ra_msg->icmph.icmp6_hop_limit) {
 		if (in6_dev->cnf.accept_ra_min_hop_limit <= ra_msg->icmph.icmp6_hop_limit) {
@@ -1376,6 +1359,8 @@ skip_linkparms:
 			if (ri->prefix_len == 0 &&
 			    !in6_dev->cnf.accept_ra_defrtr)
 				continue;
+			if (ri->prefix_len < in6_dev->cnf.accept_ra_rt_info_min_plen)
+				continue;
 			if (ri->prefix_len > in6_dev->cnf.accept_ra_rt_info_max_plen)
 				continue;
 			rt6_route_rcv(skb->dev, (u8 *)p, (p->nd_opt_len) << 3,
@@ -1426,28 +1411,12 @@ skip_routeinfo:
 		}
 	}
 
-	if (in6_dev->if_flags & IF_RA_OTHERCONF) {
-		pr_debug("receive RA with o bit!\n");
-		in6_dev->cnf.ra_info_flag = 1;
-	}
-	if (in6_dev->if_flags & IF_RA_MANAGED) {
-		pr_debug("receive RA with m bit!\n");
-		in6_dev->cnf.ra_info_flag = 2;
-	}
-
 	if (ndopts.nd_useropts) {
 		struct nd_opt_hdr *p;
 		for (p = ndopts.nd_useropts;
 		     p;
 		     p = ndisc_next_useropt(p, ndopts.nd_useropts_end)) {
 			ndisc_ra_useropt(skb, p);
-
-			/* only clear ra_info_flag when O bit is set */
-			 if (p->nd_opt_type == ND_OPT_RDNSS && in6_dev->if_flags & IF_RA_OTHERCONF) {
-				pr_debug("RDNSS, ignore RA with o bit!\n");
-				in6_dev->cnf.ra_info_flag = 0;
-			}
-
 		}
 	}
 
@@ -1512,7 +1481,8 @@ static void ndisc_fill_redirect_hdr_option(struct sk_buff *skb,
 	*(opt++) = (rd_len >> 3);
 	opt += 6;
 
-	memcpy(opt, ipv6_hdr(orig_skb), rd_len - 8);
+	skb_copy_bits(orig_skb, skb_network_offset(orig_skb), opt,
+		      rd_len - 8);
 }
 
 void ndisc_send_redirect(struct sk_buff *skb, const struct in6_addr *target)
@@ -1682,10 +1652,9 @@ int ndisc_rcv(struct sk_buff *skb)
 		return 0;
 	}
 
-	memset(NEIGH_CB(skb), 0, sizeof(struct neighbour_cb));
-
 	switch (msg->icmph.icmp6_type) {
 	case NDISC_NEIGHBOUR_SOLICITATION:
+		memset(NEIGH_CB(skb), 0, sizeof(struct neighbour_cb));
 		ndisc_recv_ns(skb);
 		break;
 
@@ -1720,6 +1689,8 @@ static int ndisc_netdev_event(struct notifier_block *this, unsigned long event, 
 	case NETDEV_CHANGEADDR:
 		neigh_changeaddr(&nd_tbl, dev);
 		fib6_run_gc(0, net, false);
+		/* fallthrough */
+	case NETDEV_UP:
 		idev = in6_dev_get(dev);
 		if (!idev)
 			break;

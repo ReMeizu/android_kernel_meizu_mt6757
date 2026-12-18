@@ -121,6 +121,14 @@ extern void ISP_MCLK2_EN(BOOL En);
 int mtkcam_gpio_set(int PinIdx, int PwrType, int Val);
 int mtkcam_gpio_init(struct platform_device *pdev);
 
+/*
+ * Socket isolation (kd_camera_hw.c): TRUE when this sensor driver may be
+ * powered for this DUAL_CAMERA_* socket. The HAL searches the front socket
+ * with the rear mono driver name, so both the power path and kdSetDriver() are
+ * gated on it.
+ */
+BOOL kdSensorSlotAllowed(int socketIdx, const char *sensorName);
+
 extern int mt_set_gpio_mode(unsigned long pin, unsigned long mode);
 extern int mt_set_gpio_dir(unsigned long pin, unsigned long dir);
 extern int mt_set_gpio_out(unsigned long pin, unsigned long output);

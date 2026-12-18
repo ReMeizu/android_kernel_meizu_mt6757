@@ -222,6 +222,9 @@ struct display_primary_path_context {
 
 static int smart_ovl_try_switch_mode_nolock(void);
 
+/* replayed by primary_display_resume(); defined with the HBM/ACL/LUT helpers */
+static void _primary_display_lcm_state_apply(void);
+
 
 
 static struct display_primary_path_context *_get_context(void)
@@ -4748,6 +4751,9 @@ done:
 	_primary_path_unlock(__func__);
 	DISPMSG("skip_update:%d\n", skip_update);
 
+	/* replay HBM/ACL/LUT writes that arrived while the panel was asleep */
+	_primary_display_lcm_state_apply();
+
 	aee_kernel_wdt_kick_Powkey_api("mtkfb_late_resume", WDT_SETBY_Display);
 	MMProfileLogEx(ddp_mmp_get_events()->primary_resume, MMProfileFlagEnd, 0, 0);
 	return ret;
@@ -6594,6 +6600,190 @@ int primary_display_setbacklight(unsigned int level)
 	return ret;
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Meizu PRO 7 main AMOLED controls: HBM, ACL, colour LUT and panel id.
+ *
+ * /sys/class/meizu/lcm/{hbm,acl,color_mode,panel_id} is the contract the
+ * Flyme-derived Pro7Parts app already probes (MainDisplay.java:45-58). Every
+ * command below lands in d53g_fhd_dsi_cmd_sec_lcm_drv.ioctl(), i.e. the DCS
+ * 0x53 (HBM), 0x55 (ACL) and 0x57 (colour LUT) writes reversed from stock.
+ *
+ * SLEEP SAFETY: a DCS packet must never be pushed into a suspended DSI0. These
+ * helpers take the very same locks and guards as primary_display_setbacklight()
+ * - switch_dst lock, primary path lock, DISP_SLEPT check, idle manager kick -
+ * and a request that arrives while the panel sleeps is only cached; it is
+ * replayed by _primary_display_lcm_state_apply() from primary_display_resume()
+ * once the panel is awake again.
+ */
+static unsigned int lcm_hbm_wanted;
+static unsigned int lcm_acl_wanted;
+static unsigned int lcm_lut_wanted;
+static bool lcm_hbm_pending;
+static bool lcm_acl_pending;
+static bool lcm_lut_pending;
+static int lcm_panel_id_cache = -1;
+
+/* caller holds the primary path lock */
+static int _primary_display_lcm_ioctl(unsigned int cmd, unsigned int arg)
+{
+	if (disp_helper_get_stage() != DISP_HELPER_STAGE_NORMAL) {
+		DISPMSG("%s skip due to stage %s\n", __func__, disp_helper_stage_spy());
+		return -EPERM;
+	}
+
+	if (!disp_lcm_is_inited(pgc->plcm)) {
+		DISPERR("lcm not initialied\n");
+		return -ENODEV;
+	}
+
+	return disp_lcm_ioctl(pgc->plcm, (LCM_IOCTL)cmd, arg);
+}
+
+static int _primary_display_lcm_set(unsigned int cmd, unsigned int arg,
+				    unsigned int *wanted, bool *pending)
+{
+	int ret;
+
+	switch (cmd) {
+	case LCM_DRV_IOCTL_SET_HBM:
+		arg = arg ? 1 : 0;
+		break;
+	case LCM_DRV_IOCTL_SET_ACL:
+	case LCM_DRV_IOCTL_SET_LUT:
+		arg = arg > 3 ? 3 : arg;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	*wanted = arg;
+
+	_primary_path_switch_dst_lock();
+	_primary_path_lock(__func__);
+
+	if (pgc->state == DISP_SLEPT) {
+		/* panel rails are down: remember it, DSI0 stays untouched */
+		*pending = true;
+		ret = 0;
+	} else {
+		/* DCS on the way: make sure the idle manager left ULPS */
+		primary_display_idlemgr_kick(__func__, 0);
+		ret = _primary_display_lcm_ioctl(cmd, arg);
+		*pending = (ret != 0);
+	}
+
+	_primary_path_unlock(__func__);
+	_primary_path_switch_dst_unlock();
+
+	return ret;
+}
+
+/*
+ * Called from primary_display_resume() once the panel is awake again. Only the
+ * commands that really were deferred are replayed: HBM must not come back on
+ * its own after an ordinary sleep, which is why there is one flag per command
+ * instead of a single "something is pending".
+ */
+static void _primary_display_lcm_state_apply(void)
+{
+	if (!lcm_hbm_pending && !lcm_acl_pending && !lcm_lut_pending)
+		return;
+
+	if (lcm_lut_pending)
+		_primary_display_lcm_set(LCM_DRV_IOCTL_SET_LUT, lcm_lut_wanted,
+					 &lcm_lut_wanted, &lcm_lut_pending);
+	if (lcm_acl_pending)
+		_primary_display_lcm_set(LCM_DRV_IOCTL_SET_ACL, lcm_acl_wanted,
+					 &lcm_acl_wanted, &lcm_acl_pending);
+	if (lcm_hbm_pending)
+		_primary_display_lcm_set(LCM_DRV_IOCTL_SET_HBM, lcm_hbm_wanted,
+					 &lcm_hbm_wanted, &lcm_hbm_pending);
+}
+
+int primary_display_set_hbm(unsigned int onoff)
+{
+	DISPFUNC();
+
+	return _primary_display_lcm_set(LCM_DRV_IOCTL_SET_HBM, onoff,
+					&lcm_hbm_wanted, &lcm_hbm_pending);
+}
+
+int primary_display_set_acl(unsigned int level)
+{
+	DISPFUNC();
+
+	return _primary_display_lcm_set(LCM_DRV_IOCTL_SET_ACL, level,
+					&lcm_acl_wanted, &lcm_acl_pending);
+}
+
+int primary_display_set_lut(unsigned int lut)
+{
+	DISPFUNC();
+
+	return _primary_display_lcm_set(LCM_DRV_IOCTL_SET_LUT, lut,
+					&lcm_lut_wanted, &lcm_lut_pending);
+}
+
+/*
+ * The three states are owned by the panel driver (it clears HBM itself when it
+ * powers the panel down), so read them back through .ioctl() instead of
+ * keeping a second copy here. The getters never touch DSI, so they are safe
+ * while the panel sleeps.
+ */
+static int _primary_display_lcm_get(unsigned int cmd)
+{
+	int ret;
+
+	_primary_path_lock(__func__);
+	ret = _primary_display_lcm_ioctl(cmd, 0);
+	_primary_path_unlock(__func__);
+
+	return ret;
+}
+
+int primary_display_get_hbm(void)
+{
+	return _primary_display_lcm_get(LCM_DRV_IOCTL_GET_HBM);
+}
+
+int primary_display_get_acl(void)
+{
+	return _primary_display_lcm_get(LCM_DRV_IOCTL_GET_ACL);
+}
+
+int primary_display_get_lut(void)
+{
+	return _primary_display_lcm_get(LCM_DRV_IOCTL_GET_LUT);
+}
+
+/*
+ * DCS 0xDA/0xDB/0xDC is a real read on the panel bus, so it is done once and
+ * cached: /sys/class/meizu/lcm/panel_id has to stay readable while the panel
+ * sleeps, and a read there would otherwise poke a powered-down DSI0.
+ */
+int primary_display_get_panel_id(void)
+{
+	int ret;
+
+	if (lcm_panel_id_cache >= 0)
+		return lcm_panel_id_cache;
+
+	_primary_path_lock(__func__);
+	if (pgc->state == DISP_SLEPT) {
+		_primary_path_unlock(__func__);
+		return -1;
+	}
+	primary_display_idlemgr_kick(__func__, 0);
+	ret = _primary_display_lcm_ioctl(LCM_DRV_IOCTL_GET_PANEL_ID, 0);
+	_primary_path_unlock(__func__);
+
+	if (ret >= 0)
+		lcm_panel_id_cache = ret;
+
+	return ret;
+}
+
 int _set_lcm_cmd_by_cmdq(unsigned int *lcm_cmd, unsigned int *lcm_count, unsigned int *lcm_value)
 {
 	int ret = 0;
@@ -7983,3 +8173,311 @@ int primary_display_set_scenario(int scenario)
 }
 
 
+/*
+ * ---------------------------------------------------------------------------
+ * /sys/class/meizu/{lcm,sub_lcm}: the nodes Pro7Parts and the rear-screen
+ * widgets talk to (MainDisplay.java:45-58 reads hbm/acl, the rest is new).
+ *
+ * CLASS OWNERSHIP: "meizu" is created exactly once, by
+ * alsps/bh1745/bh1745.c, which exports meizu_sensor_class_get() for everybody
+ * else (mmc3530x's compass node and meizu_sub_fts' sub_tp node already use it).
+ * A second class_create("meizu") would return -EEXIST and take als/compass/
+ * sub_tp down with it, so this file never creates the class. Running as a
+ * late_initcall means every i2c probe has already happened: whichever driver
+ * won the class keeps ownership and /sys/class/meizu/lcm just joins in.
+ *
+ * SUB DISPLAY: /sys/class/meizu/sub_lcm/{hbm,aod,panel_id} reach the rear
+ * RM67162 through ext_disp_sub_lcm_ioctl(), which holds the external display
+ * lock and refuses while the ext path is deinit/suspended - the rear panel only
+ * carries DCS traffic while userspace drives it via /dev/subdisp_fb. Nothing is
+ * sent unless these nodes are written and every cached value starts at 0.
+ */
+#if IS_ENABLED(CONFIG_MTK_BH1745)
+extern struct class *meizu_sensor_class_get(void);
+#else
+static inline struct class *meizu_sensor_class_get(void)
+{
+	return NULL;
+}
+#endif
+
+/* Implemented in ext_disp/mt6757/external_display.c. Weak, so that a build
+ * without the external display simply has no rear controls.
+ */
+extern int ext_disp_sub_lcm_ioctl(unsigned int cmd, unsigned int arg)
+	__attribute__((weak));
+
+static int sub_lcm_panel_id_cache = -1;
+static struct device *meizu_lcm_dev;
+static struct device *meizu_sub_lcm_dev;
+
+static ssize_t meizu_lcm_hbm_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", primary_display_get_hbm() > 0);
+}
+
+static ssize_t meizu_lcm_hbm_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 1)
+		return -EINVAL;
+
+	ret = primary_display_set_hbm(val);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+
+/* 0 = off, 1 = default ACL (DCS 0x55 = 0x01), 2/3 = stronger ACL */
+static ssize_t meizu_lcm_acl_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", primary_display_get_acl());
+}
+
+static ssize_t meizu_lcm_acl_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 3)
+		return -EINVAL;
+
+	ret = primary_display_set_acl(val);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+
+/* 0 = native/off, 1 = sRGB, 2 = AdobeRGB, 3 = adaptive (DCI-P3) */
+static ssize_t meizu_lcm_color_mode_show(struct device *dev,
+					 struct device_attribute *attr,
+					 char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", primary_display_get_lut());
+}
+
+static ssize_t meizu_lcm_color_mode_store(struct device *dev,
+					  struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 3)
+		return -EINVAL;
+
+	ret = primary_display_set_lut(val);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+
+static ssize_t meizu_lcm_panel_id_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	int id = primary_display_get_panel_id();
+
+	/* never read it here: primary_display_get_panel_id() caches, and
+	 * returns -1 when the panel is asleep and no id was read yet
+	 */
+	if (id < 0)
+		id = 0;
+
+	return scnprintf(buf, PAGE_SIZE, "0x%06x\n", (unsigned int)id);
+}
+
+static struct device_attribute meizu_lcm_attr_hbm =
+	__ATTR(hbm, 0660, meizu_lcm_hbm_show, meizu_lcm_hbm_store);
+static struct device_attribute meizu_lcm_attr_acl =
+	__ATTR(acl, 0660, meizu_lcm_acl_show, meizu_lcm_acl_store);
+static struct device_attribute meizu_lcm_attr_color_mode =
+	__ATTR(color_mode, 0660, meizu_lcm_color_mode_show,
+	       meizu_lcm_color_mode_store);
+static struct device_attribute meizu_lcm_attr_panel_id =
+	__ATTR(panel_id, 0444, meizu_lcm_panel_id_show, NULL);
+
+static struct attribute *meizu_lcm_attrs[] = {
+	&meizu_lcm_attr_hbm.attr,
+	&meizu_lcm_attr_acl.attr,
+	&meizu_lcm_attr_color_mode.attr,
+	&meizu_lcm_attr_panel_id.attr,
+	NULL,
+};
+
+static struct attribute_group meizu_lcm_attr_group = {
+	.attrs = meizu_lcm_attrs,
+};
+
+/* the panel driver owns the HBM shadow; a down ext path means the rear panel
+ * is unpowered, i.e. HBM off
+ */
+static ssize_t meizu_sub_lcm_hbm_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	int state = 0;
+
+	if (ext_disp_sub_lcm_ioctl) {
+		int ret = ext_disp_sub_lcm_ioctl(LCM_SUB_IOCTL_GET_HBM, 0);
+
+		if (ret > 0)
+			state = 1;
+	}
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", state);
+}
+
+static ssize_t meizu_sub_lcm_hbm_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 1)
+		return -EINVAL;
+	if (!ext_disp_sub_lcm_ioctl)
+		return -ENODEV;
+
+	ret = ext_disp_sub_lcm_ioctl(LCM_SUB_IOCTL_SET_HBM, val);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+
+/*
+ * The rear RM67162 has no reversed AOD sequence: MIPI DCS 0x39/0x38 is Idle
+ * Mode (reduced colour depth), not an always-on-display mode, and the panel's
+ * init table carries no AOD entry. The request is therefore refused instead of
+ * guessed at - see rm67162_hvga_vdo_m1791.c:lcm_set_aod(). Writing 0 stays a
+ * no-op so a probe can tell "off" from "unsupported".
+ */
+static ssize_t meizu_sub_lcm_aod_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "0\n");
+}
+
+static ssize_t meizu_sub_lcm_aod_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &val);
+	if (ret)
+		return ret;
+	if (val > 1)
+		return -EINVAL;
+	if (!ext_disp_sub_lcm_ioctl)
+		return -ENODEV;
+
+	ret = ext_disp_sub_lcm_ioctl(LCM_SUB_IOCTL_SET_AOD, val);
+	if (ret < 0)
+		return ret;
+
+	return count;
+}
+
+/* DCS 0xDA/0xDB on the rear panel; cached on the first successful read */
+static ssize_t meizu_sub_lcm_panel_id_show(struct device *dev,
+					   struct device_attribute *attr,
+					   char *buf)
+{
+	int id = sub_lcm_panel_id_cache;
+
+	if (id < 0) {
+		if (!ext_disp_sub_lcm_ioctl)
+			return scnprintf(buf, PAGE_SIZE, "0x%04x\n", 0);
+
+		id = ext_disp_sub_lcm_ioctl(LCM_SUB_IOCTL_GET_PANEL_ID, 0);
+		if (id >= 0)
+			sub_lcm_panel_id_cache = id;
+		else
+			id = 0;
+	}
+
+	return scnprintf(buf, PAGE_SIZE, "0x%04x\n", (unsigned int)id);
+}
+
+static struct device_attribute meizu_sub_lcm_attr_hbm =
+	__ATTR(hbm, 0660, meizu_sub_lcm_hbm_show, meizu_sub_lcm_hbm_store);
+static struct device_attribute meizu_sub_lcm_attr_aod =
+	__ATTR(aod, 0660, meizu_sub_lcm_aod_show, meizu_sub_lcm_aod_store);
+static struct device_attribute meizu_sub_lcm_attr_panel_id =
+	__ATTR(panel_id, 0444, meizu_sub_lcm_panel_id_show, NULL);
+
+static struct attribute *meizu_sub_lcm_attrs[] = {
+	&meizu_sub_lcm_attr_hbm.attr,
+	&meizu_sub_lcm_attr_aod.attr,
+	&meizu_sub_lcm_attr_panel_id.attr,
+	NULL,
+};
+
+static struct attribute_group meizu_sub_lcm_attr_group = {
+	.attrs = meizu_sub_lcm_attrs,
+};
+
+static struct device *meizu_lcm_dev_create(struct class *cls,
+					   const char *name,
+					   struct attribute_group *group)
+{
+	struct device *dev;
+
+	dev = device_create(cls, NULL, 0, NULL, name);
+	if (IS_ERR(dev)) {
+		pr_err("[DISP] cannot create /sys/class/meizu/%s: %ld\n",
+		       name, PTR_ERR(dev));
+		return NULL;
+	}
+
+	if (sysfs_create_group(&dev->kobj, group)) {
+		pr_err("[DISP] cannot create /sys/class/meizu/%s attributes\n",
+		       name);
+		device_destroy(cls, 0);
+		return NULL;
+	}
+
+	return dev;
+}
+
+static int __init meizu_lcm_sysfs_init(void)
+{
+	struct class *cls = meizu_sensor_class_get();
+
+	if (!cls) {
+		pr_info("[DISP] meizu class unavailable, no /sys/class/meizu/lcm\n");
+		return 0;
+	}
+
+	meizu_lcm_dev = meizu_lcm_dev_create(cls, "lcm", &meizu_lcm_attr_group);
+	meizu_sub_lcm_dev = meizu_lcm_dev_create(cls, "sub_lcm",
+						 &meizu_sub_lcm_attr_group);
+
+	return 0;
+}
+late_initcall(meizu_lcm_sysfs_init);

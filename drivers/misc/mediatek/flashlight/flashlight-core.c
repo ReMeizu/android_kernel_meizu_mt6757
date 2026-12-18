@@ -784,6 +784,28 @@ static struct device *flashlight_device;
 static dev_t flashlight_devno;
 static struct cdev *flashlight_cdev;
 
+/*
+ * Let a flashlight driver IC publish its own attributes on the core device
+ * (/sys/class/flashlight_core/flashlight/), next to the generic ones below.
+ */
+int flashlight_core_create_file(struct device_attribute *attr)
+{
+	if (!flashlight_device) {
+		fl_err("Failed since no flashlight device.\n");
+		return -ENODEV;
+	}
+
+	return device_create_file(flashlight_device, attr);
+}
+EXPORT_SYMBOL(flashlight_core_create_file);
+
+void flashlight_core_remove_file(struct device_attribute *attr)
+{
+	if (flashlight_device)
+		device_remove_file(flashlight_device, attr);
+}
+EXPORT_SYMBOL(flashlight_core_remove_file);
+
 /* flashlight strobe sysfs */
 static ssize_t flashlight_strobe_show(struct device *dev, struct device_attribute *attr,
 		char *buf)

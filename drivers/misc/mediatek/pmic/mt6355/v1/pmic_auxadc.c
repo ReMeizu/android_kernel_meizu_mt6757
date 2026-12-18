@@ -198,7 +198,13 @@ int mt6355_get_auxadc_value(u8 channel)
 		adc_result = (reg_val * auxadc_channel->r_val *
 					VOLTAGE_FULL_RANGE) / 32768;
 
-	pr_info("[%s] ch = %d, reg_val = 0x%x, adc_result = %d\n",
+	/*
+	 * One line per AUXADC conversion. The battery and charger threads read
+	 * BATADC/VCDT/BATTEMP every few seconds, so keep this at debug level:
+	 * it used to flood dmesg and burn CPU formatting strings in the
+	 * charging paths.
+	 */
+	pr_debug("[%s] ch = %d, reg_val = 0x%x, adc_result = %d\n",
 				__func__, channel, reg_val, adc_result);
 
 	/* Audio request HPOPS to return raw data */

@@ -1,0 +1,25 @@
+#
+# Meizu PRO 7 (pro7s) main touchscreen: STMicroelectronics FingerTipS
+#
+
+config TOUCHSCREEN_MEIZU_STM_FTS
+	tristate "Meizu main touchscreen (STMicroelectronics FingerTipS, st,fts)"
+	depends on I2C
+	depends on GPIOLIB
+	depends on OF
+	select REGULATOR
+	help
+	  Say Y here to enable the main panel touchscreen controller of the
+	  Meizu PRO 7 Standard (pro7s / M1792L, MT6757CD).
+
+	  The controller is an STMicroelectronics FingerTipS part on i2c bus 4
+	  at address 0x49 (chip id 0x3980), exposed as input device
+	  "main_touch" and as /sys/class/main_touch/fts_i2c.
+
+	  The stock kernel shipped with this controller's firmware 0x0893 /
+	  config 0x011F. In-kernel firmware flashing is not implemented and is
+	  disabled; do not attempt to update the touch firmware from this
+	  driver.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called meizu_stm_fts.

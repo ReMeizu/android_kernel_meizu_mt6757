@@ -207,6 +207,32 @@ config CPU_FREQ_GOV_CONSERVATIVE
 
 	  If in doubt, say N.
 
+config CPU_FREQ_GOV_BLU_ACTIVE
+	bool "'blu_active' cpufreq policy governor"
+	help
+	  'blu_active' - a latency oriented governor derived from
+	  'interactive'. On top of the interactive logic it adds a fastlane
+	  that ramps to hispeed_freq at a lower load threshold, a fast ramp
+	  down path for a CPU that really went idle, aligned sampling
+	  windows and a frequency ceiling while the display is off.
+
+	  It is meant for big.LITTLE phones where the little cluster has to
+	  reach a usable frequency within a single sampling period.
+
+	  If in doubt, say N.
+
+config CPU_FREQ_GOV_DARKNESS
+	bool "'darkness' cpufreq policy governor"
+	help
+	  'darkness' - a demand based switching governor derived from
+	  'ondemand' with mobile tuning knobs: up_threshold,
+	  down_differential, freq_step, hispeed_load/hispeed_freq and a
+	  userspace driven boost. It steps the frequency proportionally to
+	  the maximum of the policy instead of jumping, so it trades some
+	  latency for a lower average power.
+
+	  If in doubt, say N.
+
 comment "CPU frequency scaling drivers"
 
 config CPUFREQ_DT
@@ -260,6 +286,7 @@ endif
 if MIPS
 config LOONGSON2_CPUFREQ
 	tristate "Loongson2 CPUFreq Driver"
+	depends on LEMOTE_MACH2F
 	help
 	  This option adds a CPUFreq driver for loongson processors which
 	  support software configurable cpu frequency.
@@ -272,6 +299,7 @@ config LOONGSON2_CPUFREQ
 
 config LOONGSON1_CPUFREQ
 	tristate "Loongson1 CPUFreq Driver"
+	depends on LOONGSON1_LS1B
 	help
 	  This option adds a CPUFreq driver for loongson1 processors which
 	  support software configurable cpu frequency.

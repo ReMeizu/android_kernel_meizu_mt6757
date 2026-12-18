@@ -1,0 +1,77 @@
+# K2 config fragment — I/O schedulers + ZRAM/LZ4 for Meizu PRO 7 (pro7s)
+#
+# Base: the board config
+# Kernel: kernel/meizu/pro7s, Linux 4.4.302, arm64, eMMC 64 GiB HS400, 4 GiB RAM
+#
+# Apply on top of the base config, e.g.
+#   scripts/kconfig/merge_config.sh -O <out> board.config \
+#       arch/arm64/configs/pro7s_k2_iozram.fragment
+#   make O=<out> ARCH=arm64 olddefconfig
+#
+# This fragment does NOT modify pro7s_defconfig.
+
+# ---------------------------------------------------------------------------
+# I/O schedulers: replace cfq (an HDD elevator) with flash oriented ones.
+#
+# board.config had CONFIG_DEFAULT_CFQ=y and the live device shows
+#   noop deadline [cfq]
+# on mmcblk0. cfq does per-process time slicing and seek anticipation, both of
+# which cost CPU time and latency on an eMMC with no head to seek.
+# ---------------------------------------------------------------------------
+CONFIG_IOSCHED_MAPLE=y
+CONFIG_IOSCHED_ZEN=y
+
+# Keep cfq/deadline/noop built so recovery and any block device that wants them
+# can still switch through /sys/block/<dev>/queue/scheduler.
+CONFIG_IOSCHED_CFQ=y
+CONFIG_IOSCHED_DEADLINE=y
+CONFIG_IOSCHED_NOOP=y
+
+# Maple is the default: sector sorted with sync-write and sync-read priority,
+# the best fit for interactive use on flash.
+CONFIG_DEFAULT_MAPLE=y
+# CONFIG_DEFAULT_ZEN is not set
+# CONFIG_DEFAULT_CFQ is not set
+# CONFIG_DEFAULT_DEADLINE is not set
+# CONFIG_DEFAULT_NOOP is not set
+
+# Derived from the choice above by Kconfig; listed so the intent is explicit.
+CONFIG_DEFAULT_IOSCHED="maple"
+
+# ---------------------------------------------------------------------------
+# ZRAM swap, LZ4 compressed.
+#
+# Symbol names as they exist in THIS tree, verified in
+# drivers/block/zram/Kconfig and lib/Kconfig:
+#   CONFIG_ZRAM                 drivers/block/zram/Kconfig
+#   CONFIG_ZRAM_LZ4_COMPRESS    drivers/block/zram/Kconfig  (selects LZ4_*)
+#   CONFIG_ZSMALLOC             mm/Kconfig
+#   CONFIG_LZ4_COMPRESS         lib/Kconfig
+#   CONFIG_LZ4_DECOMPRESS       lib/Kconfig
+# There is no CONFIG_ZRAM_DEF_COMP and no CONFIG_ZSMALLOC_PGTABLE_MAPPING in
+# 4.4.302 here; the default compressor is hard coded to "lzo" in
+# zram_drv.c:50, so comp_algorithm=lz4 must be written at boot.
+# ---------------------------------------------------------------------------
+CONFIG_SWAP=y
+CONFIG_ZSMALLOC=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_LZ4_COMPRESS=y
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+
+# zsmalloc accounting is off on purpose: it costs memory and locking on the
+# swapout hot path, which is the opposite of what K2 is for.
+# CONFIG_ZSMALLOC_STAT is not set
+
+# ---------------------------------------------------------------------------
+# Deliberately NOT enabled:
+#
+#   CONFIG_FRONTSWAP / CONFIG_CLEANCACHE — both are only hooks until a backend
+#     registers itself, and the only backend in 4.4 is zswap.
+#   CONFIG_ZSWAP — a second compressed pool in front of zram means two
+#     compressors and two copies of the same page; with zram swap as the single
+#     reclaim target it buys nothing and costs latency.
+# ---------------------------------------------------------------------------
+# CONFIG_ZSWAP is not set
+# CONFIG_FRONTSWAP is not set
+# CONFIG_CLEANCACHE is not set

@@ -3562,6 +3562,36 @@ static int codec_dac_sample_rate_set(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+/*
+ * The stock kernel exposes "Audio_Mic_Sealing_Test_Switch" (Flyme
+ * factory mic-sealing test, enabled from EnableMicSealingTest() in the vendor
+ * audio HAL). The register it drives is not recoverable from stock-boot-Image,
+ * so the state is kept in software: the factory test can read back what it
+ * wrote and no capture path is changed behind the HAL's back.
+ */
+static bool mMicSealingTest;
+
+static int audio_mic_sealing_test_get(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.integer.value[0] = mMicSealingTest ? 1 : 0;
+	return 0;
+}
+
+static int audio_mic_sealing_test_set(struct snd_kcontrol *kcontrol,
+				      struct snd_ctl_elem_value *ucontrol)
+{
+	bool on = ucontrol->value.integer.value[0] ? true : false;
+
+	if (on == mMicSealingTest)
+		return 0;
+
+	mMicSealingTest = on;
+	pr_aud("%s(), mic sealing test = %d\n", __func__, on);
+
+	return 0;
+}
+
 static int Aud_Clk_Buf_Get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
 {
 	pr_aud("\%s n", __func__);
@@ -3742,6 +3772,8 @@ static const struct snd_kcontrol_new mt6331_snd_controls[] = {
 			codec_adc_sample_rate_get, codec_adc_sample_rate_set),
 	SOC_SINGLE_EXT("Codec_DAC_SampleRate", SND_SOC_NOPM, 0, MAX_DL_SAMPLE_RATE, 0,
 			codec_dac_sample_rate_get, codec_dac_sample_rate_set),
+	SOC_SINGLE_EXT("Audio_Mic_Sealing_Test_Switch", SND_SOC_NOPM, 0, 1, 0,
+			audio_mic_sealing_test_get, audio_mic_sealing_test_set),
 };
 
 static const struct snd_kcontrol_new mt6331_Voice_Switch[] = {

@@ -21,6 +21,31 @@ config IOSCHED_DEADLINE
 	  a new point in the service tree and doing a batch of IO from there
 	  in case of expiry.
 
+config IOSCHED_MAPLE
+	tristate "Maple I/O scheduler"
+	default y
+	---help---
+	  The Maple I/O scheduler is a lightweight scheduler designed for
+	  flash storage and Android devices. It sorts requests by sector so
+	  the device sees long sequential runs, and it bounds latency with a
+	  per direction expiry list. Synchronous writes get the same tight
+	  expiry as reads, and reads and writes get separate batch limits, so
+	  that interactive I/O is not delayed by background writebacks.
+
+	  If unsure, say Y.
+
+config IOSCHED_ZEN
+	tristate "Zen I/O scheduler"
+	default y
+	---help---
+	  The Zen I/O scheduler is a minimal scheduler for flash storage. It
+	  keeps synchronous and asynchronous requests on two FIFO lists and
+	  dispatches synchronous requests first, deferring asynchronous ones
+	  only for a bounded amount of time. It keeps no rbtree and no per
+	  task state, so the dispatch decision is constant time.
+
+	  If unsure, say Y.
+
 config IOSCHED_CFQ
 	tristate "CFQ I/O scheduler"
 	default y
@@ -41,10 +66,16 @@ config CFQ_GROUP_IOSCHED
 
 choice
 	prompt "Default I/O scheduler"
-	default DEFAULT_CFQ
+	default DEFAULT_MAPLE
 	help
 	  Select the I/O scheduler which will be used by default for all
 	  block devices.
+
+	config DEFAULT_MAPLE
+		bool "Maple" if IOSCHED_MAPLE=y
+
+	config DEFAULT_ZEN
+		bool "Zen" if IOSCHED_ZEN=y
 
 	config DEFAULT_DEADLINE
 		bool "Deadline" if IOSCHED_DEADLINE=y
@@ -59,6 +90,8 @@ endchoice
 
 config DEFAULT_IOSCHED
 	string
+	default "maple" if DEFAULT_MAPLE
+	default "zen" if DEFAULT_ZEN
 	default "deadline" if DEFAULT_DEADLINE
 	default "cfq" if DEFAULT_CFQ
 	default "noop" if DEFAULT_NOOP

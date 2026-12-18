@@ -2885,6 +2885,9 @@ static void stk3x1x_eint_work(struct work_struct *work)
 		show_allreg(); //for debug
 #endif
 	}
+	if ((1 << STK_BIT_ALS) & obj->pending_intr)
+		disable_flag |= STK_FLG_ALSINT_MASK;
+
 	if(disable_flag)
 	{
 		if((err = stk3x1x_clear_intr(obj->client, flag_reg, disable_flag)))
@@ -2913,7 +2916,7 @@ err_i2c_rw:
 #if defined(CONFIG_OF)
 static irqreturn_t stk3x1x_eint_handler(int irq, void *desc)
 {
-	printk("----------------stk3x1x_eint_handler-----------------------\n");
+	pr_debug("stk3x1x_eint_handler\n");
 	disable_irq_nosync(stk3x1x_obj->irq);
 	stk3x1x_eint_func();
 
@@ -2957,7 +2960,8 @@ int stk3x1x_setup_eint(struct i2c_client *client)
 		of_property_read_u32_array(stk3x1x_obj->irq_node, "debounce", ints, ARRAY_SIZE(ints));
 		gpio_request(ints[0], "p-sensor");
 		gpio_set_debounce(ints[0], ints[1]);
-		pinctrl_select_state(pinctrl, pins_cfg);
+		if (!IS_ERR_OR_NULL(pinctrl) && !IS_ERR_OR_NULL(pins_cfg))
+			pinctrl_select_state(pinctrl, pins_cfg);
 		APS_LOG("ints[0] = %d, ints[1] = %d!!\n", ints[0], ints[1]);
 
 		stk3x1x_obj->irq = irq_of_parse_and_map(stk3x1x_obj->irq_node, 0);
@@ -5554,6 +5558,8 @@ static int stk3x1x_i2c_probe(struct i2c_client *client, const struct i2c_device_
 	atomic_set(&obj->init_done, 0);
 	//obj->irq_node = of_find_matching_node(obj->irq_node, alsps_of_match);
 	obj->irq_node = of_find_compatible_node(NULL, NULL, "mediatek, als-eint");
+	if (!obj->irq_node)
+		obj->irq_node = client->dev.of_node;
 
 	atomic_set(&obj->state_val, 0);
 	atomic_set(&obj->psctrl_val, 0x31);

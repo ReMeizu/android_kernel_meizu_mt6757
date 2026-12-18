@@ -389,3 +389,12 @@ obj-$(CONFIG_MTK_SPEAKER)	+= snd-soc-mt6392-codec.o
 obj-$(CONFIG_SND_SOC_MAX9877)	+= snd-soc-max9877.o
 obj-$(CONFIG_SND_SOC_TPA6130A2)	+= snd-soc-tpa6130a2.o
 obj-$(CONFIG_SND_SOC_RT5509)	+= snd-soc-rt5509.o
+snd-soc-cs43130-objs := cs43130.o
+obj-$(CONFIG_SND_SOC_CS43130)	+= snd-soc-cs43130.o
+
+snd-soc-tfa98xx-pro7s-objs := tfa9891/tfa98xx.o tfa9891/tfa_container.o \
+	tfa9891/tfa_dsp.o tfa9891/tfa9888_init.o tfa9891/tfa9891_init.o \
+	tfa9891/tfa9897_init.o tfa9891/tfa9890_init.o tfa9891/tfa9887B_init.o \
+	tfa9891/tfa9887_init.o
+
+obj-$(CONFIG_SND_SOC_TFA98XX_PRO7S)	+= snd-soc-tfa98xx-pro7s.o

@@ -265,7 +265,7 @@ int handle_sched_call(void *buff)
 	unsigned long smc_type = 2;
 
 	nt_sched_t(&smc_type);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -428,7 +428,7 @@ int handle_switch_call(void *buff)
 
 	nt_sched_t(&smc_type);
 
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -441,7 +441,7 @@ int handler_power_down_call(void *buff)
 {
 	unsigned long smc_type = 5;
 	nt_cancel_t_tui(&smc_type, 0, 0);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}

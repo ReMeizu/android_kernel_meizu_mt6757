@@ -471,9 +471,8 @@ void sdio_execute_dvfs_autok(struct msdc_host *host)
 int emmc_autok(void)
 {
 	struct msdc_host *host = mtk_msdc_host[0];
-	struct mmc_host *mmc = host->mmc;
 
-	if (mmc == NULL) {
+	if (host == NULL || host->mmc == NULL) {
 		pr_err("eMMC device not ready\n");
 		return -1;
 	}
@@ -490,9 +489,8 @@ EXPORT_SYMBOL(emmc_autok);
 int sd_autok(void)
 {
 	struct msdc_host *host = mtk_msdc_host[1];
-	struct mmc_host *mmc = host->mmc;
 
-	if (mmc == NULL) {
+	if (host == NULL || host->mmc == NULL) {
 		pr_err("SD card not ready\n");
 		return -1;
 	}

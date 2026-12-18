@@ -1,0 +1,9 @@
+
+config MTK_ICM20608D_GYRO
+	bool "ICM20608D gyroscope for MediaTek package"
+	default n
+	help
+	  InvenSense ICM20608D 6-axis device, gyroscope part. On Meizu PRO 7
+	  Standard (M1792L / MT6757CD) the chip is connected to i2c bus 2 at
+	  address 0x68 (DT node "inven,icm20608d"). The accelerometer part is
+	  handled by the separate MTK_ICM20608D driver.

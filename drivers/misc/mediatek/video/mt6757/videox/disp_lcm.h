@@ -17,6 +17,34 @@
 
 #define MAX_LCM_NUMBER	2
 
+/*
+ * Meizu PRO 7 LCM control codes.
+ *
+ * The vendor <lcm_drv.h> only declares LCM_DRV_IOCTL_ENABLE_CMD_MODE (0x100);
+ * every other .ioctl() command is private to one panel driver. The two panels
+ * that use them are
+ *
+ *   lcm/d53g_fhd_dsi_cmd_sec/d53g_fhd_dsi_cmd_sec.c	main AMOLED, DSI0
+ *   lcm/rm67162_hvga_vdo_m1791/rm67162_hvga_vdo_m1791.c	rear AMOLED, DSI1
+ *
+ * and lcm/ is not on this module's include path, so the numbers are mirrored
+ * here for disp_lcm_ioctl() callers. The namespaces do not overlap: 0x2xx
+ * belongs to the main panel, 0x3xx to the rear one.
+ */
+#define LCM_DRV_IOCTL_SET_HBM		0x200
+#define LCM_DRV_IOCTL_SET_LUT		0x201
+#define LCM_DRV_IOCTL_GET_PANEL_ID	0x202
+#define LCM_DRV_IOCTL_GET_LCD_DENSITY	0x203
+#define LCM_DRV_IOCTL_SET_ACL		0x204
+#define LCM_DRV_IOCTL_GET_HBM		0x205
+#define LCM_DRV_IOCTL_GET_ACL		0x206
+#define LCM_DRV_IOCTL_GET_LUT		0x207
+
+#define LCM_SUB_IOCTL_SET_HBM		0x300
+#define LCM_SUB_IOCTL_SET_AOD		0x301
+#define LCM_SUB_IOCTL_GET_PANEL_ID	0x302
+#define LCM_SUB_IOCTL_GET_HBM		0x303
+
 extern unsigned char lcm_name_list[][128];
 extern LCM_DRIVER lcm_common_drv;
 

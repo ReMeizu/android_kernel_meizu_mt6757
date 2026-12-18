@@ -1,0 +1,23 @@
+#
+# Meizu PRO 7 (pro7s) rear touchscreen: FocalTech sub_fts
+#
+
+config TOUCHSCREEN_MEIZU_SUB_FTS
+	tristate "Meizu rear touchscreen (FocalTech sub_fts)"
+	depends on I2C
+	depends on GPIOLIB
+	depends on OF
+	select REGULATOR
+	help
+	  Say Y here to enable the rear touch sensor of the Meizu PRO 7
+	  Standard (pro7s / M1792L, MT6757CD).
+
+	  The controller is a FocalTech part on i2c bus 4 at address 0x38,
+	  exposed as input device "sub_touch" and as /sys/class/meizu/sub_tp.
+	  It reports a 240x536 area on the back of the phone.
+
+	  Firmware update is not implemented; the stock
+	  focaltech,fw-name "FT_Upgrade_App.i" image is never flashed.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called meizu_sub_fts.

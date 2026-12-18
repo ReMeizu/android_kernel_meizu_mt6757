@@ -121,6 +121,15 @@ int ext_disp_factory_test(int mode, void *config);
 int ext_disp_get_handle(disp_path_handle *dp_handle, struct cmdqRecStruct **pHandle);
 int ext_disp_set_ovl1_status(int status);
 int ext_disp_set_lcm_param(LCM_PARAMS *pLCMParam);
+/* Rear AMOLED sub panel (Meizu PRO 7). One LCM handle is shared by the
+ * external path and /dev/subdisp_fb; probed lazily, never twice.
+ */
+#define SUBDISP_LCM_NAME	"rm67162_hvga_vdo_m1791"
+struct disp_lcm_handle;
+struct disp_lcm_handle *ext_disp_lcm_probe(char *lcm_name);
+int external_display_setbacklight(unsigned int level);
+unsigned int ext_disp_get_backlight(void);
+void ext_disp_set_m4u_mode(int use_m4u);
 enum EXTD_OVL_REQ_STATUS ext_disp_get_ovl_req_status(unsigned int session);
 int ext_disp_path_change(enum EXTD_OVL_REQ_STATUS action, unsigned int session);
 int ext_disp_wait_ovl_available(int ovl_num);

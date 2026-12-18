@@ -671,6 +671,16 @@ void SetVOWStatus(bool bEnable)
  *****************************************************************************
  */
 static bool afe_on;
+/*
+ * Set while this function holds the Audio_always_hd_Switch APLL references.
+ * The references are taken on the 0->1 transition of afe_on and used to
+ * be released on the 1->0 transition gated on the *live* value of
+ * mtk_soc_always_hd. Toggling that mixer switch while a stream was running
+ * therefore either leaked both APLLs (On->Off) or decremented counters that
+ * were never incremented (Off->On), which powers APLL2 down underneath a live
+ * I2S3/TFA9891 link. Remember what was actually taken instead.
+ */
+static bool afe_hd_ref;
 void EnableAfe(bool bEnable)
 {
 	unsigned long flags;
@@ -680,16 +690,17 @@ void EnableAfe(bool bEnable)
 	MemEnable = CheckMemIfEnable();
 
 	if (false == bEnable && false == MemEnable) {
-		if (afe_on && mtk_soc_always_hd) {
+		if (afe_on && afe_hd_ref) {
 			DisableAPLLTunerbySampleRate(44100);
 			DisableAPLLTunerbySampleRate(48000);
 		}
 
 		set_chip_afe_enable(false);
 
-		if (afe_on && mtk_soc_always_hd) {
+		if (afe_on && afe_hd_ref) {
 			DisableALLbySampleRate(44100);
 			DisableALLbySampleRate(48000);
+			afe_hd_ref = false;
 		}
 
 		afe_on = false;
@@ -697,11 +708,12 @@ void EnableAfe(bool bEnable)
 		if (!afe_on && mtk_soc_always_hd) {
 			EnableALLbySampleRate(44100);
 			EnableALLbySampleRate(48000);
+			afe_hd_ref = true;
 		}
 
 		set_chip_afe_enable(true);
 
-		if (!afe_on && mtk_soc_always_hd) {
+		if (!afe_on && afe_hd_ref) {
 			EnableAPLLTunerbySampleRate(44100);
 			EnableAPLLTunerbySampleRate(48000);
 		}
@@ -2095,6 +2107,99 @@ void Auddrv_DAI_Interrupt_Handler(void)
 	spin_unlock_irqrestore(&Mem_Block->substream_lock, flags);
 }
 
+/*
+ * DL ring accounting
+ *
+ * u4DataRemained is a derived flow control counter: the DL ISR and the ALSA
+ * pointer callback subtract what the AFE reports as consumed, the write path
+ * adds what user space copied in. It therefore has to stay inside
+ * [0, u4BufferSize] whatever the hardware hands us, because nothing else in
+ * the driver can put it back.
+ *
+ * It was not kept there. AFE_DLxCUR only describes this ring once the MEMIF
+ * has been reprogrammed; until then it reads back 0 or the base of whatever
+ * buffer the MEMIF was pointed at before (the DL1 DRAM fallback buffer lives
+ * ~4.6 MB above the AFE SRAM buffer on this platform). Such a sample was
+ * integrated unconditionally, so "consumed" became ~0x471xxx bytes for a
+ * 16 KB ring and u4DataRemained went negative, e.g. 0xf90f3300 in the live
+ * k43 log. That state was then permanent, because:
+ *
+ *   - Auddrv_DL1_Interrupt_Handler()'s abnormal branch only recorded the
+ *     event and left u4DMAReadIdx untouched, so the ISR stopped consuming
+ *     for the rest of the stream and the read index fell further and further
+ *     behind the hardware on every interrupt,
+ *   - get_dlmem_frame_index() kept subtracting that ever growing difference
+ *     from the already negative counter (it never validated or clamped),
+ *   - mtk_mem_dlblk_copy()'s free space term u4BufferSize - u4DataRemained
+ *     overflowed, so the write path lost its pacing.
+ *
+ * The result is the "u4DataRemained=0xf90f3300" + "AudWarn data underflow" on
+ * every pcm_write storm. Validate the sample, clamp the counter and
+ * resynchronise instead of freezing.
+ */
+
+/* true when the ring cursors can still describe this buffer */
+static bool afe_ring_sane(AFE_BLOCK_T *blk)
+{
+	return blk->u4BufferSize > 0 &&
+	       blk->u4DMAReadIdx >= 0 && blk->u4DMAReadIdx < blk->u4BufferSize &&
+	       blk->u4DataRemained >= 0 &&
+	       blk->u4DataRemained <= blk->u4BufferSize;
+}
+
+/*
+ * Rebuild the read index from the two cursors user space owns, with the
+ * counter clamped into the ring. Leaves a state that afe_ring_sane() accepts,
+ * so the next interrupt can make progress again.
+ */
+static void afe_ring_resync(AFE_BLOCK_T *blk)
+{
+	if (blk->u4BufferSize <= 0)
+		return;
+
+	if (blk->u4DataRemained < 0)
+		blk->u4DataRemained = 0;
+	else if (blk->u4DataRemained > blk->u4BufferSize)
+		blk->u4DataRemained = blk->u4BufferSize;
+
+	blk->u4DMAReadIdx = (blk->u4WriteIdx - blk->u4DataRemained) %
+			    blk->u4BufferSize;
+	if (blk->u4DMAReadIdx < 0)
+		blk->u4DMAReadIdx += blk->u4BufferSize;
+}
+
+/*
+ * Bytes consumed since the last sample, or a negative value when the sample
+ * cannot describe this ring (0 while the MEMIF is not pointed at us yet, or a
+ * stale base outside the buffer). Callers must not integrate a negative
+ * result.
+ */
+static kal_int32 afe_ring_consumed(AFE_BLOCK_T *blk, kal_uint32 hw_cur_read_idx)
+{
+	kal_int32 hw_index;
+	kal_int32 consumed;
+
+	if (blk->u4BufferSize <= 0 || hw_cur_read_idx == 0)
+		return -1;
+
+	hw_index = (kal_int32)(hw_cur_read_idx - blk->pucPhysBufAddr);
+	if (hw_index < 0 || hw_index >= blk->u4BufferSize)
+		return -1;
+
+	if (hw_index > blk->u4DMAReadIdx)
+		consumed = hw_index - blk->u4DMAReadIdx;
+	else if (hw_index == blk->u4DMAReadIdx)
+		consumed = 0;	/* no progress, not a whole ring */
+	else
+		consumed = blk->u4BufferSize + hw_index - blk->u4DMAReadIdx;
+
+	consumed = (kal_int32)word_size_align(consumed);
+	if (consumed < 0 || consumed > blk->u4BufferSize)
+		return -1;
+
+	return consumed;
+}
+
 void Auddrv_DL1_Interrupt_Handler(void)
 {
 	/* irq1 ISR handler */
@@ -2126,33 +2231,19 @@ void Auddrv_DL1_Interrupt_Handler(void)
 	}
 
 	HW_Cur_ReadIdx = Afe_Get_Reg(AFE_DL1_CUR);
-
-	if (HW_Cur_ReadIdx == 0) {
-		PRINTK_AUDDRV("[Auddrv] HW_Cur_ReadIdx ==0\n");
-		HW_Cur_ReadIdx = Afe_Block->pucPhysBufAddr;
-	}
-
-	HW_memory_index = (HW_Cur_ReadIdx - Afe_Block->pucPhysBufAddr);
+	HW_memory_index = (kal_int32)(HW_Cur_ReadIdx - Afe_Block->pucPhysBufAddr);
 	PRINTK_AUD_DL1
 	    ("[Auddrv] HW_Cur_ReadIdx=0x%x HW_memory_index = 0x%x Afe_Block->pucPhysBufAddr = 0x%x\n",
 	     HW_Cur_ReadIdx, HW_memory_index, Afe_Block->pucPhysBufAddr);
 
 	/* get hw consume bytes */
-	if (HW_memory_index > Afe_Block->u4DMAReadIdx) {
-		Afe_consumed_bytes = HW_memory_index - Afe_Block->u4DMAReadIdx;
-	} else {
-		Afe_consumed_bytes =
-		    Afe_Block->u4BufferSize + HW_memory_index - Afe_Block->u4DMAReadIdx;
-	}
-
-	Afe_consumed_bytes = word_size_align(Afe_consumed_bytes);
+	Afe_consumed_bytes = afe_ring_consumed(Afe_Block, HW_Cur_ReadIdx);
 	PRINTK_AUD_DL1("+%s ReadIdx:%x WriteIdx:%x,Remained:%x,  consumed_bytes:%x HW_memory_index = %x\n",
 	__func__, Afe_Block->u4DMAReadIdx, Afe_Block->u4WriteIdx, Afe_Block->u4DataRemained,
 	Afe_consumed_bytes, HW_memory_index);
 
-	if (Afe_Block->u4DataRemained < Afe_consumed_bytes
-	    || Afe_Block->u4DataRemained <= 0 || Afe_Block->u4DataRemained >
-	    Afe_Block->u4BufferSize) {
+	if (Afe_consumed_bytes < 0 || Afe_consumed_bytes > Afe_Block->u4DataRemained ||
+	    afe_ring_sane(Afe_Block) == false) {
 		if (AFE_dL_Abnormal_context.u4UnderflowCnt < DL_ABNORMAL_CONTROL_MAX) {
 			AFE_dL_Abnormal_context.pucPhysBufAddr[AFE_dL_Abnormal_context.u4UnderflowCnt] =
 									Afe_Block->pucPhysBufAddr;
@@ -2172,6 +2263,15 @@ void Auddrv_DL1_Interrupt_Handler(void)
 									Soc_Aud_Digital_Block_MEM_DL1;
 		}
 		AFE_dL_Abnormal_context.u4UnderflowCnt++;
+		/*
+		 * This branch used to leave the ring untouched, which made the
+		 * damage permanent: with u4DataRemained out of range the normal
+		 * branch is never taken again, so u4DMAReadIdx stops following
+		 * the hardware for the rest of the stream and each pointer query
+		 * subtracts a larger bogus delta than the one before. Reset to a
+		 * state the next interrupt can work with.
+		 */
+		afe_ring_resync(Afe_Block);
 	} else {
 		PRINTK_AUD_DL1("+DL_Handling normal ReadIdx:%x ,DataRemained:%x, WriteIdx:%x\n",
 			       Afe_Block->u4DMAReadIdx, Afe_Block->u4DataRemained,
@@ -3532,17 +3632,18 @@ EXPORT_SYMBOL(mtk_audio_free_sram);
 static snd_pcm_uframes_t get_dlmem_frame_index(struct snd_pcm_substream *substream,
 	AFE_MEM_CONTROL_T *afe_mem_control, Soc_Aud_Digital_Block mem_block)
 {
-	kal_int32 HW_memory_index = 0;
 	kal_int32 HW_Cur_ReadIdx = 0;
 	unsigned long Frameidx = 0;
 	kal_int32 Afe_consumed_bytes = 0;
-	AFE_BLOCK_T *Afe_Block = &afe_mem_control->rBlock;
+	AFE_BLOCK_T *Afe_Block;
 	unsigned long flags;
 
 	if (afe_mem_control == NULL) {
 		pr_err("%s err afe_mem_control = NULL", __func__);
 		return 0;
 	}
+	Afe_Block = &afe_mem_control->rBlock;
+
 	spin_lock_irqsave(&afe_mem_control->substream_lock, flags);
 	PRINTK_AUD_DL1(" %s u4DMAReadIdx = 0x%x\n", __func__, Afe_Block->u4DMAReadIdx);
 
@@ -3559,30 +3660,30 @@ static snd_pcm_uframes_t get_dlmem_frame_index(struct snd_pcm_substream *substre
 		default:
 			pr_err("%s err mem_block = %d", __func__, mem_block);
 		}
-		if (HW_Cur_ReadIdx == 0) {
-			pr_warn("[Auddrv] HW_Cur_ReadIdx ==0\n");
-			HW_Cur_ReadIdx = Afe_Block->pucPhysBufAddr;
-		}
-		HW_memory_index = (HW_Cur_ReadIdx - Afe_Block->pucPhysBufAddr);
-		if (HW_memory_index >=  Afe_Block->u4DMAReadIdx)
-			Afe_consumed_bytes = HW_memory_index - Afe_Block->u4DMAReadIdx;
-		else {
-			Afe_consumed_bytes = Afe_Block->u4BufferSize + HW_memory_index -
-					     Afe_Block->u4DMAReadIdx;
-		}
 
-		Afe_consumed_bytes = word_size_align(Afe_consumed_bytes);
-
-		Afe_Block->u4DataRemained -= Afe_consumed_bytes;
-		Afe_Block->u4DMAReadIdx += Afe_consumed_bytes;
-		Afe_Block->u4DMAReadIdx %= Afe_Block->u4BufferSize;
-		if (Afe_Block->u4DataRemained < 0) {
-			pr_warn("[AudioWarn] u4DataRemained=0x%x\n", Afe_Block->u4DataRemained);
-		};
-		Frameidx = bytes_to_frames(substream->runtime, Afe_Block->u4DMAReadIdx);
-	} else {
-		Frameidx = bytes_to_frames(substream->runtime, Afe_Block->u4DMAReadIdx);
+		Afe_consumed_bytes = afe_ring_consumed(Afe_Block, HW_Cur_ReadIdx);
+		if (Afe_consumed_bytes < 0 ||
+		    Afe_consumed_bytes > Afe_Block->u4DataRemained ||
+		    afe_ring_sane(Afe_Block) == false) {
+			/*
+			 * Either the AFE sample does not describe this ring or the
+			 * ring already ran empty. Subtracting the (possibly bogus)
+			 * delta anyway is what drove u4DataRemained negative for
+			 * good; resynchronise instead.
+			 */
+			pr_warn_once("[AudioWarn] %s mem_block %d resync: consumed 0x%x, Remained 0x%x, ReadIdx 0x%x, WriteIdx 0x%x\n",
+				     __func__, mem_block, Afe_consumed_bytes,
+				     Afe_Block->u4DataRemained, Afe_Block->u4DMAReadIdx,
+				     Afe_Block->u4WriteIdx);
+			afe_ring_resync(Afe_Block);
+		} else {
+			Afe_Block->u4DataRemained -= Afe_consumed_bytes;
+			Afe_Block->u4DMAReadIdx += Afe_consumed_bytes;
+			Afe_Block->u4DMAReadIdx %= Afe_Block->u4BufferSize;
+		}
 	}
+
+	Frameidx = bytes_to_frames(substream->runtime, Afe_Block->u4DMAReadIdx);
 	spin_unlock_irqrestore(&afe_mem_control->substream_lock, flags);
 	return Frameidx;
 }
@@ -3789,7 +3890,16 @@ static int mtk_mem_dlblk_copy(struct snd_pcm_substream *substream,
 		AudDrv_checkDLISRStatus();
 
 	mem_blk_spinlock(mem_blk);
-	/* free space of the buffer */
+	/*
+	 * Free space of the buffer. u4DataRemained can only ever describe this
+	 * ring, so clamp it here as well: when it had been driven out of range
+	 * the free space term overflowed and the write path lost its pacing
+	 * (it accepted a full period into a ring that was already full).
+	 */
+	if (Afe_Block->u4DataRemained < 0)
+		Afe_Block->u4DataRemained = 0;
+	else if (Afe_Block->u4DataRemained > Afe_Block->u4BufferSize)
+		Afe_Block->u4DataRemained = Afe_Block->u4BufferSize;
 	copy_size = Afe_Block->u4BufferSize - Afe_Block->u4DataRemained;
 	mem_blk_spinunlock(mem_blk);
 	if (count <=  copy_size) {

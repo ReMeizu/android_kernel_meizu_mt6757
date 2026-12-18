@@ -37,6 +37,7 @@
 ********************************************************************************
 */
 #include <linux/delay.h>
+#include <linux/err.h>
 
 /* ALPS header files */
 /* #include <mach/mtk_rtc.h> */
@@ -697,25 +698,25 @@ static INT32 wmt_plat_gps_lna_ctrl(ENUM_PIN_STATE state)
 
 	WMT_PLAT_DBG_FUNC("ENTER++\n");
 	consys_pinctrl = mtk_wcn_consys_get_pinctrl();
-	if (consys_pinctrl == NULL) {
+	if (IS_ERR_OR_NULL(consys_pinctrl)) {
 		WMT_PLAT_ERR_FUNC("get consys pinctrl fail\n");
 		return -1;
 	}
 
 	gps_lna_init = pinctrl_lookup_state(consys_pinctrl, "gps_lna_state_init");
-	if (gps_lna_init == NULL) {
+	if (IS_ERR_OR_NULL(gps_lna_init)) {
 		WMT_PLAT_ERR_FUNC("Cannot find gps lna pin init state!\n");
 		return -2;
 	}
 
 	gps_lna_oh = pinctrl_lookup_state(consys_pinctrl, "gps_lna_state_oh");
-	if (gps_lna_oh == NULL) {
+	if (IS_ERR_OR_NULL(gps_lna_oh)) {
 		WMT_PLAT_ERR_FUNC("Cannot find gps lna pin oh state!\n");
 		return -3;
 	}
 
 	gps_lna_ol = pinctrl_lookup_state(consys_pinctrl, "gps_lna_state_ol");
-	if (gps_lna_ol == NULL) {
+	if (IS_ERR_OR_NULL(gps_lna_ol)) {
 		WMT_PLAT_ERR_FUNC("Cannot find gps lna pin ol state!\n");
 		return -4;
 	}

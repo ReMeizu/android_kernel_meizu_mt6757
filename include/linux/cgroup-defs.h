@@ -16,6 +16,7 @@
 #include <linux/percpu-refcount.h>
 #include <linux/percpu-rwsem.h>
 #include <linux/workqueue.h>
+#include <linux/bpf-cgroup.h>
 
 #ifdef CONFIG_CGROUPS
 
@@ -294,6 +295,9 @@ struct cgroup {
 
 	/* used to schedule release agent */
 	struct work_struct release_agent_work;
+
+	/* used to store eBPF programs */
+	struct cgroup_bpf bpf;
 };
 
 /*
@@ -532,4 +536,14 @@ static inline void cgroup_threadgroup_change_end(struct task_struct *tsk) {}
 
 #endif	/* CONFIG_CGROUPS */
 
+struct sock_cgroup_data {
+	union {
+		u64 val;
+		struct {
+			u8 is_data:1, no_refcnt:1, unused:6, padding;
+			u16 prioidx;
+			u32 classid;
+		};
+	};
+};
 #endif	/* _LINUX_CGROUP_DEFS_H */

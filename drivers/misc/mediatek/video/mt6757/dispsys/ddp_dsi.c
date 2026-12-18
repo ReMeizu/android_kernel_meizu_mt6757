@@ -209,7 +209,7 @@ static wait_queue_head_t _dsi_wait_sleep_out_done_queue[2];
 static bool waitRDDone;
 static bool wait_vm_cmd_done;
 static bool wait_sleep_out_done;
-static int s_isDsiPowerOn;
+static int s_isDsiPowerOn[2];
 static int dsi_currect_mode;
 static int dsi_force_config;
 static int dsi0_te_enable = 1;
@@ -2029,7 +2029,7 @@ void DSI_PHY_TIMCONFIG(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq,
 
 void DSI_PHY_clk_switch(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq, int on)
 {
-	int i = 0;
+	int i = DSI_MODULE_BEGIN(module);
 
 	/* can't use cmdq for this */
 	ASSERT(cmdq == NULL);
@@ -2660,7 +2660,7 @@ void DSI_set_cmdq_V2(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq, u
 		}
 	}
 
-	if (DSI_REG[0]->DSI_MODE_CTRL.MODE != 0) { /* not in cmd mode */
+	if (DSI_REG[DSI_MODULE_BEGIN(module)]->DSI_MODE_CTRL.MODE != 0) { /* not in cmd mode */
 		/* start DSI VM CMDQ */
 		if (force_update)
 			DSI_EnableVM_CMD(module, cmdq);
@@ -2860,7 +2860,7 @@ void DSI_set_cmdq(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq, unsi
 		}
 	}
 
-	if (DSI_REG[0]->DSI_MODE_CTRL.MODE != 0) {
+	if (DSI_REG[DSI_MODULE_BEGIN(module)]->DSI_MODE_CTRL.MODE != 0) {
 #if 0
 		/* start DSI VM CMDQ */
 		if (force_update) {
@@ -2937,6 +2937,38 @@ static void lcm_set_reset_pin(UINT32 value)
 		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_RST_OUT0);
 #endif
 #endif
+}
+
+/* Stock lcm1_set_reset_pin @ 0xffffffc00053eea0 (GPIO191) */
+static void lcm1_set_reset_pin(UINT32 value)
+{
+#if !defined(CONFIG_MTK_LEGACY)
+	if (value)
+		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM1_RST_OUT1);
+	else
+		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM1_RST_OUT0);
+#endif
+}
+
+/* Stock lcm1_set_te_pin @ 0xffffffc00053ee88 (GPIO190 mode=1) */
+static void lcm1_set_te_pin(void)
+{
+#if !defined(CONFIG_MTK_LEGACY)
+	disp_dts_gpio_select_state(DTS_GPIO_STATE_TE1_MODE_TE);
+#endif
+}
+
+/* Stock lcd_power_sequence_setting @ 0xffffffc00053f150 for M1792L (GPIO108 VCI 2.8V) */
+static long lcd_power_sequence_setting(unsigned int value)
+{
+	long ret = 0;
+#if !defined(CONFIG_MTK_LEGACY)
+	if (value)
+		ret = disp_dts_gpio_select_state(DTS_GPIO_STATE_LCD_VCI2V8_ON);
+	else
+		ret = disp_dts_gpio_select_state(DTS_GPIO_STATE_LCD_VCI2V8_OFF);
+#endif
+	return ret;
 }
 
 static void lcm_udelay(UINT32 us)
@@ -3113,7 +3145,7 @@ int ddp_dsi_set_lcm_utils(enum DISP_MODULE_ENUM module, LCM_DRIVER *lcm_drv)
 		return -1;
 	}
 
-	utils->set_reset_pin = lcm_set_reset_pin;
+	utils->set_reset_pin = (module == DISP_MODULE_DSI1) ? lcm1_set_reset_pin : lcm_set_reset_pin;
 	utils->udelay = lcm_udelay;
 	utils->mdelay = lcm_mdelay;
 	if (module == DISP_MODULE_DSI0) {
@@ -3125,6 +3157,8 @@ int ddp_dsi_set_lcm_utils(enum DISP_MODULE_ENUM module, LCM_DRIVER *lcm_drv)
 		utils->dsi_set_cmdq_V11 = DSI_set_cmdq_V11_wrapper_DSI0;
 		utils->dsi_set_cmdq_V23 = DSI_set_cmdq_V2_DSI0;
 	} else if (module == DISP_MODULE_DSI1) {
+		utils->set_te_pin = lcm1_set_te_pin;
+		utils->set_lcd_power_seq = lcd_power_sequence_setting;
 		utils->dsi_set_cmdq = DSI_set_cmdq_wrapper_DSI1;
 		utils->dsi_set_cmdq_V2 = DSI_set_cmdq_V2_Wrapper_DSI1;
 		utils->dsi_set_cmdq_V3 = DSI_set_cmdq_V3_Wrapper_DSI1;
@@ -3260,9 +3294,9 @@ int ddp_dsi_init(enum DISP_MODULE_ENUM module, void *cmdq)
 
 	DSI_VM_CMD_REG[0] = (struct DSI_VM_CMDQ_REGS *)(DISPSYS_DSI0_BASE + 0x134);
 	DSI_VM_CMD_REG[1] = (struct DSI_VM_CMDQ_REGS *)(DISPSYS_DSI1_BASE + 0x134);
-	memset(&_dsi_context, 0, sizeof(_dsi_context));
 
 	for (i = DSI_MODULE_BEGIN(module); i <= DSI_MODULE_END(module); i++) {
+		memset(&_dsi_context[i], 0, sizeof(_dsi_context[i]));
 		init_waitqueue_head(&_dsi_cmd_done_wait_queue[i]);
 		init_waitqueue_head(&_dsi_dcs_read_wait_queue[i]);
 		init_waitqueue_head(&_dsi_wait_bta_te[i]);
@@ -3275,13 +3309,20 @@ int ddp_dsi_init(enum DISP_MODULE_ENUM module, void *cmdq)
 
 	cmdqBackupAllocateSlot(&_h_intstat, 1);
 
-	disp_register_module_irq_callback(DISP_MODULE_DSI0, _DSI_INTERNAL_IRQ_Handler);
-	disp_register_module_irq_callback(DISP_MODULE_DSI1, _DSI_INTERNAL_IRQ_Handler);
-	disp_register_module_irq_callback(DISP_MODULE_DSIDUAL, _DSI_INTERNAL_IRQ_Handler);
+	disp_register_module_irq_callback(module, _DSI_INTERNAL_IRQ_Handler);
 
 #ifndef CONFIG_FPGA_EARLY_PORTING
-	if (MIPITX_IsEnabled(module, cmdq)) {
-		s_isDsiPowerOn = TRUE;
+	if (module == DISP_MODULE_DSI1) {
+		/* Stock ddp_dsi_init @ 0xffffffc00054d18c unconditionally
+		 * resets MIPITX1 and enables DSI1 clocks/MIPI26M + MMSYS_MISC DSI1_TE
+		 * because LK leaves DSI1 uninitialized in recovery / fastboot boot.
+		 */
+		DSI_PHY_clk_switch(module, NULL, false);
+		MIPITX_IsEnabled(module, cmdq);
+	}
+
+	if (module == DISP_MODULE_DSI1 || MIPITX_IsEnabled(module, cmdq)) {
+		s_isDsiPowerOn[DSI_MODULE_BEGIN(module)] = TRUE;
 #ifdef ENABLE_CLK_MGR
 #ifdef CONFIG_MTK_CLKMGR
 		set_mipi26m(1);
@@ -3315,7 +3356,7 @@ int ddp_dsi_init(enum DISP_MODULE_ENUM module, void *cmdq)
 		for (i = DSI_MODULE_BEGIN(module); i <= DSI_MODULE_END(module); i++) {
 			unsigned long mipi_tx_reg_base = (unsigned long)DSI_PHY_REG[i];
 
-			if (i == 0) { /* only enable DSI0's INT */
+			if (i == 0 || module == DISP_MODULE_DSI1) {
 				DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, CMD_DONE, 1);
 				DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, RD_RDY, 1);
 				DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, VM_DONE, 1);
@@ -3338,6 +3379,19 @@ int ddp_dsi_init(enum DISP_MODULE_ENUM module, void *cmdq)
 			data_lane3[i] = (INREG32(mipi_tx_reg_base + 0x14)); /* MIPITX_DSI_DATA_LANE3 */
 			DISPINFO("mipi_tx%d: clk=0x%x,lan0=0x%x,lan1=0x%x,lan2=0x%x,lan3=0x%x\n",
 				  i, clock_lane[i], data_lane0[i], data_lane1[i], data_lane2[i], data_lane3[i]);
+		}
+
+		if (module == DISP_MODULE_DSI1) {
+			/* Stock ddp_dsi_init @ 0xffffffc00054cfe8 sets DSI1_TE bit in MMSYS_MISC
+			 * and selects mode_te1_te (GPIO190 mode=1).
+			 */
+			OUTREG32(DISP_REG_CONFIG_MMSYS_MISC,
+				 INREG32(DISP_REG_CONFIG_MMSYS_MISC) | 0x2);
+			pr_info("[DDPDSI] set DISP_REG_CONFIG_MMSYS_MISC DSI1_TE, value:0x%08x\n",
+				INREG32(DISP_REG_CONFIG_MMSYS_MISC));
+#if !defined(CONFIG_MTK_LEGACY)
+			disp_dts_gpio_select_state(DTS_GPIO_STATE_TE1_MODE_TE);
+#endif
 		}
 	}
 #endif
@@ -3548,11 +3602,10 @@ int ddp_dsi_config(enum DISP_MODULE_ENUM module, struct disp_ddp_path_config *co
 			}
 		} else {
 			/*enable TE in cmd mode */
-			if (i == 0) /* only enable DSI0's INT */
-				DSI_OUTREGBIT(cmdq, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, TE_RDY, 1);
+			DSI_OUTREGBIT(cmdq, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, TE_RDY, 1);
 		}
 	}
-	DISPDBG("===>01Pmaster: clk:%d\n", _dsi_context[0].dsi_params.PLL_CLOCK);
+	DISPDBG("===>01Pmaster: clk:%d\n", _dsi_context[DSI_MODULE_BEGIN(module)].dsi_params.PLL_CLOCK);
 	if (dsi_config->mode != CMD_MODE)
 		dsi_currect_mode = 1;
 #ifndef CONFIG_FPGA_EARLY_PORTING
@@ -3567,14 +3620,14 @@ int ddp_dsi_config(enum DISP_MODULE_ENUM module, struct disp_ddp_path_config *co
 	{
 #ifndef CONFIG_FPGA_EARLY_PORTING
 
-		DISPCHECK("MIPITX is not inited, will config mipitx clk=%d\n",
-			  _dsi_context[0].dsi_params.PLL_CLOCK);
+		DISPCHECK("MIPITX is not inited, will config mipitx clk=%d (mod=%d)\n",
+			  dsi_config->PLL_CLOCK, module);
 		DSI_PHY_clk_switch(module, NULL, false);
 		DSI_PHY_clk_setting(module, NULL, dsi_config);
 #endif
 
 #if defined(MTK_NO_DISP_IN_LK)
-		s_isDsiPowerOn = 1;
+		s_isDsiPowerOn[DSI_MODULE_BEGIN(module)] = 1;
 		for (i = DSI_MODULE_BEGIN(module); i <= DSI_MODULE_END(module); i++) {
 			DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, CMD_DONE, 1);
 			DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, RD_RDY, 1);
@@ -3675,10 +3728,12 @@ int ddp_dsi_start(enum DISP_MODULE_ENUM module, void *cmdq)
 		DSI_SetMode(module, cmdq, _dsi_context[i].dsi_params.mode);
 		DSI_clk_HS_mode(module, cmdq, TRUE);
 
-	} else if (module == DISP_MODULE_DSI0) {
-		DSI_Send_ROI(module, cmdq, g_lcm_x, g_lcm_y, _dsi_context[0].lcm_width,
-			     _dsi_context[0].lcm_height);
-		DSI_SetMode(module, cmdq, _dsi_context[0].dsi_params.mode);
+	} else if (module == DISP_MODULE_DSI0 || module == DISP_MODULE_DSI1) {
+		int idx = DSI_MODULE_to_ID(module);
+
+		DSI_Send_ROI(module, cmdq, g_lcm_x, g_lcm_y, _dsi_context[idx].lcm_width,
+			     _dsi_context[idx].lcm_height);
+		DSI_SetMode(module, cmdq, _dsi_context[idx].dsi_params.mode);
 		DSI_clk_HS_mode(module, cmdq, TRUE);
 	}
 
@@ -4112,7 +4167,7 @@ int ddp_dsi_ioctl(enum DISP_MODULE_ENUM module, void *cmdq_handle, unsigned int 
 
 int ddp_dsi_trigger(enum DISP_MODULE_ENUM module, void *cmdq)
 {
-	int i = 0;
+	int i = DSI_MODULE_BEGIN(module);
 	unsigned int data_array[16];
 
 	if (_dsi_context[i].dsi_params.mode == CMD_MODE) {
@@ -4164,7 +4219,7 @@ int ddp_dsi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 	DISPFUNC();
 
 	/* DSI_DumpRegisters(module,1); */
-	if (!s_isDsiPowerOn) {
+	if (!s_isDsiPowerOn[DSI_MODULE_BEGIN(module)]) {
 #ifdef ENABLE_CLK_MGR
 #ifdef CONFIG_MTK_CLKMGR
 		set_mipi26m(1);
@@ -4222,7 +4277,7 @@ int ddp_dsi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 
 		DSI_Reset(module, NULL);
 #endif
-		s_isDsiPowerOn = TRUE;
+		s_isDsiPowerOn[DSI_MODULE_BEGIN(module)] = TRUE;
 	}
 	/* DSI_DumpRegisters(module,1); */
 	return DSI_STATUS_OK;
@@ -4239,7 +4294,7 @@ int ddp_dsi_power_off(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 	DISPFUNC();
 	/* DSI_DumpRegisters(module,1); */
 
-	if (s_isDsiPowerOn) {
+	if (s_isDsiPowerOn[DSI_MODULE_BEGIN(module)]) {
 		for (i = DSI_MODULE_BEGIN(module); i <= DSI_MODULE_END(module); i++) {
 			/*disable TE when power off */
 			DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, DSI_REG[i]->DSI_INTEN, TE_RDY, 0);
@@ -4254,7 +4309,7 @@ int ddp_dsi_power_off(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 		/* make sure enter ulps mode */
 		while (1) {
 			mdelay(1);
-			value = INREG32(&DSI_REG[0]->DSI_STATE_DBG1);
+			value = INREG32(&DSI_REG[DSI_MODULE_BEGIN(module)]->DSI_STATE_DBG1);
 			value = value >> 24;
 			if (value == 0x20)
 				break;
@@ -4298,7 +4353,7 @@ int ddp_dsi_power_off(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 #endif
 
 #endif
-		s_isDsiPowerOn = FALSE;
+		s_isDsiPowerOn[DSI_MODULE_BEGIN(module)] = FALSE;
 	}
 	/* DSI_DumpRegisters(module,1); */
 	return DSI_STATUS_OK;
@@ -4379,7 +4434,7 @@ void dsi_analysis(enum DISP_MODULE_ENUM module)
 
 int ddp_dsi_dump(enum DISP_MODULE_ENUM module, int level)
 {
-	if (!s_isDsiPowerOn) {
+	if (!s_isDsiPowerOn[DSI_MODULE_BEGIN(module)]) {
 		DISPERR("sleep dump is invalid\n");
 		return 0;
 	}
@@ -4413,7 +4468,8 @@ int ddp_dsi_build_cmdq(enum DISP_MODULE_ENUM module, void *cmdq_trigger_handle, 
 
 	if (state == CMDQ_WAIT_LCM_TE) {
 		/* need waiting te */
-		if (module == DISP_MODULE_DSI0 || module == DISP_MODULE_DSIDUAL) {
+		if (module == DISP_MODULE_DSI0 || module == DISP_MODULE_DSI1 ||
+		    module == DISP_MODULE_DSIDUAL) {
 			if (dsi0_te_enable == 0)
 				return 0;
 
@@ -4428,7 +4484,8 @@ int ddp_dsi_build_cmdq(enum DISP_MODULE_ENUM module, void *cmdq_trigger_handle, 
 		}
 	} else if (state == CMDQ_CHECK_IDLE_AFTER_STREAM_EOF) {
 		/* need waiting te */
-		if (module == DISP_MODULE_DSI0 || module == DISP_MODULE_DSIDUAL) {
+		if (module == DISP_MODULE_DSI0 || module == DISP_MODULE_DSI1 ||
+		    module == DISP_MODULE_DSIDUAL) {
 			DSI_POLLREG32(cmdq_trigger_handle, &DSI_REG[dsi_i]->DSI_INTSTA, 0x80000000,
 				      0);
 		}

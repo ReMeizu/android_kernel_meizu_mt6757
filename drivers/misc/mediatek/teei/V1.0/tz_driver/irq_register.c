@@ -673,4 +673,5 @@ int register_ut_irq_handler(void)
 
 #endif
 
+	return retVal;
 }

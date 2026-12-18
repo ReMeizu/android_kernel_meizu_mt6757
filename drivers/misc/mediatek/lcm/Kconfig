@@ -15,6 +15,29 @@ config CUSTOM_KERNEL_LCM
 	  Please make sure CUSTOME_KERNEL_LCM in xxxxx_defconfig.mk.
 	  And also make sure turn on in ProjectConfig.mk
 
+config MTK_LCM_MEIZU_D53G
+	bool "Meizu PRO 7 main AMOLED LCM (d53g_fhd_dsi_cmd_sec)"
+	depends on MTK_LCM
+	default n
+	help
+	  Meizu PRO 7 Standard (pro7s / M1792L, MT6757CD) main 5.2" 1080x1920
+	  AMOLED panel on DSI0, DSI CMD mode, Samsung D53G controller.
+	  Enable this when the LCM is not already listed in
+	  CUSTOM_KERNEL_LCM. The panel is driven through
+	  drivers/misc/mediatek/lcm/d53g_fhd_dsi_cmd_sec.
+
+config MTK_LCM_MEIZU_RM67162
+	bool "Meizu PRO 7 rear AMOLED sub display (rm67162_hvga_vdo_m1791)"
+	depends on MTK_LCM
+	default n
+	help
+	  Meizu PRO 7 Standard (pro7s / M1792L, MT6757CD) rear 2.0" 240x536
+	  AMOLED sub display on DSI1, Raydium RM67162 controller. Probed as the
+	  external display by ext_disp and exposed as /sys/class/leds/sub-backlight.
+	  Enable this when the LCM is not already listed in
+	  CUSTOM_KERNEL_LCM. The panel is driven through
+	  drivers/misc/mediatek/lcm/rm67162_hvga_vdo_m1791.
+
 config MTK_LCM_DEVICE_TREE_SUPPORT
 	bool "support LCM device tree connect with display drivers"
 	help

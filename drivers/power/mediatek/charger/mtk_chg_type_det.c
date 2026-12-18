@@ -44,6 +44,8 @@
 #include <mach/upmu_hw.h>
 #include <mt-plat/mtk_boot.h>
 #include <mt-plat/charger_type.h>
+#include <mt-plat/charger_class.h>
+#include <mach/mtk_charger_init.h>
 #include <pmic.h>
 
 
@@ -190,6 +192,58 @@ static int mt_charger_set_property(struct power_supply *psy,
 	return 0;
 }
 
+/*
+ * Maximum charging current / voltage of the attached charger.
+ *
+ * BatteryMonitor (health@2.1) reads <psy>/current_max and <psy>/voltage_max
+ * from every AC/USB power supply that is online, and takes the largest
+ * product of the two as HealthInfo.maxChargingCurrentMicroamps /
+ * maxChargingVoltageMicrovolts. That is exactly what `dumpsys battery` prints
+ * as "Max charging current/voltage", and both were hard 0 because neither
+ * property was exported.
+ *
+ * The live values are read back from the charger IC; the board defaults from
+ * mach/mtk_charger_init.h cover the window before the charger algorithm has
+ * run once.
+ */
+static struct charger_device *g_mt_chg_dev;
+
+static u32 mt_charger_default_ichg(void)
+{
+	if (g_chr_type == STANDARD_CHARGER || g_chr_type == NONSTANDARD_CHARGER ||
+	    g_chr_type == APPLE_1_0A_CHARGER || g_chr_type == APPLE_2_1A_CHARGER)
+		return AC_CHARGER_CURRENT;
+
+	return USB_CHARGER_CURRENT;
+}
+
+static void mt_charger_get_limits(enum power_supply_property psp,
+				  union power_supply_propval *val)
+{
+	struct charger_device *chg_dev = g_mt_chg_dev;
+	u32 ua = 0, uv = 0;
+
+	if (!chg_dev) {
+		chg_dev = get_charger_by_name("primary_chg");
+		g_mt_chg_dev = chg_dev;
+	}
+
+	if (psp == POWER_SUPPLY_PROP_CURRENT_MAX) {
+		if (chg_dev &&
+		    charger_dev_get_charging_current(chg_dev, &ua) >= 0 && ua)
+			val->intval = ua;
+		else
+			val->intval = mt_charger_default_ichg();
+		return;
+	}
+
+	if (chg_dev &&
+	    charger_dev_get_constant_voltage(chg_dev, &uv) >= 0 && uv)
+		val->intval = uv;
+	else
+		val->intval = BATTERY_CV;
+}
+
 static int mt_ac_get_property(struct power_supply *psy,
 	enum power_supply_property psp, union power_supply_propval *val)
 {
@@ -202,6 +256,10 @@ static int mt_ac_get_property(struct power_supply *psy,
 		/* Reset to 0 if charger type is USB */
 		if ((g_chr_type == STANDARD_HOST) || (g_chr_type == CHARGING_HOST))
 			val->intval = 0;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		mt_charger_get_limits(psp, val);
 		break;
 	default:
 		return -EINVAL;
@@ -220,6 +278,10 @@ static int mt_usb_get_property(struct power_supply *psy,
 		else
 			val->intval = 0;
 		break;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		mt_charger_get_limits(psp, val);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -233,10 +295,14 @@ static enum power_supply_property mt_charger_properties[] = {
 
 static enum power_supply_property mt_ac_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
 static enum power_supply_property mt_usb_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
 static int mt_charger_probe(struct platform_device *pdev)

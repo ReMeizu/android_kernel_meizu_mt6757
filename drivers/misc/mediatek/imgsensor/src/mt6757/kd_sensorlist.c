@@ -1532,6 +1532,22 @@ int kdSetDriver(unsigned int *pDrvIndex)
 		if (g_invokeSocketIdx[i] == DUAL_CAMERA_NONE_SENSOR)
 			continue;
 
+		/*
+		 * Socket isolation: never initialise a sensor driver for a socket
+		 * it does not belong to. The HAL walks the rear mono IMX386
+		 * through the front socket list (stock dmesg 20261130:1963), and
+		 * the mono shares its DOVDD (TWL80125 0x10) and DVDD (vcamd2)
+		 * with the front S5K3P8SP, so a mono probed on the front socket
+		 * answers and the HAL latches monochrome as the selfie camera.
+		 */
+		if (drvIdx[i] < MAX_NUM_OF_SUPPORT_SENSOR
+		    && !kdSensorSlotAllowed(g_invokeSocketIdx[i],
+					    (const char *)pSensorList[drvIdx[i]].drvname)) {
+			PK_ERR("[kdSetDriver] %s refused on socket %d\n",
+			       pSensorList[drvIdx[i]].drvname, g_invokeSocketIdx[i]);
+			continue;
+		}
+
 #if 0
 		if (g_invokeSocketIdx[i] == DUAL_CAMERA_MAIN_SENSOR
 		    || g_invokeSocketIdx[i] == DUAL_CAMERA_SUB_SENSOR
@@ -3601,12 +3617,12 @@ bool _hwPowerOn(PowerType type, int powerVolt)
 		}
 #endif
 		if (regulator_set_voltage(reg, powerVolt, powerVolt) != 0) {
-			PK_DBG("[_hwPowerOn]fail to regulator_set_voltage, powertype:%d powerId:%d\n",
+			PK_ERR("[_hwPowerOn]fail to regulator_set_voltage, powertype:%d powerId:%d\n",
 			       type, powerVolt);
 			return ret;
 		}
 		if (regulator_enable(reg) != 0) {
-			PK_DBG("[_hwPowerOn]fail to regulator_enable, powertype:%d powerId:%d\n",
+			PK_ERR("[_hwPowerOn]fail to regulator_enable, powertype:%d powerId:%d\n",
 			       type, powerVolt);
 			return ret;
 		}
@@ -5241,6 +5257,7 @@ struct camera_module support_camera_modules[] = {
 	[MODULE_DEFAULT_NULL]      = {"null",   "null",        "null"},
 	[MODULE_OV8856_SUNWIN]     = {"ov8856", "Sunwingroup", "1.0.0"},
 	[MODULE_IMX386_SUNNY]      = {"imx386", "Sunnyoptical","1.0.0"},
+	[MODULE_S5K3P8SP_OFILM]    = {"s5k3p8", "Ofilm",       "1.0.0"},
 };
 
 static ssize_t front_camera_board_info_show(struct device *dev,

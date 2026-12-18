@@ -13,4 +13,5 @@ obj-$(CONFIG_MTK_CM36652_NEW)	+=  cm36652-new/
 # [yanlin start] Porting sensors
 obj-$(CONFIG_MTK_LTR579)	+=  ltr579/
 # [yanlin end]
+obj-$(CONFIG_MTK_BH1745)	+=  bh1745/
 endif

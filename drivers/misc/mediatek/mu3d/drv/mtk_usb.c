@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/workqueue.h>
 #include <linux/usb/gadget.h>
+#include <mt-plat/mtk_boot.h>
 /*#include "mach/emi_mpu.h"*/
 
 #ifdef CONFIG_TCPC_CLASS
@@ -257,6 +258,12 @@ bool usb_cable_connected(void)
 #else
 	vbus_exist = upmu_is_chr_det();
 #endif
+	if (get_boot_mode() == RECOVERY_BOOT && vbus_exist) {
+		chg_type = _mu3d_musb->charger_mode = STANDARD_HOST;
+		connected = true;
+		os_printk(K_INFO, "%s boot_mode=%d with VBUS -> force STANDARD_HOST\n",
+			  __func__, get_boot_mode());
+	}
 	os_printk(K_INFO, "%s vbus_exist=%d type=%d\n", __func__, vbus_exist, chg_type);
 	if (!vbus_exist)
 		connected = false;

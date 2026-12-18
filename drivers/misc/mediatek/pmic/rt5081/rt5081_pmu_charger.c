@@ -30,6 +30,7 @@
 #include <mt-plat/upmu_common.h>
 #include <mt-plat/charger_class.h>
 #include <mt-plat/charger_type.h>
+#include <mt-plat/mtk_boot.h>
 #include <mt-plat/aee.h>
 #include <mtk_charger_intf.h>
 #include <mtk_pe30_intf.h>
@@ -654,12 +655,39 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_RT5081_PMU_CHARGER_TYPE_DETECT
+static int rt5081_inform_psy_changed(struct rt5081_pmu_charger_data *chg_data);
+#endif
+
 static inline int __rt5081_enable_chgdet_flow(
 	struct rt5081_pmu_charger_data *chg_data, bool en)
 {
 	int ret = 0;
 	enum rt5081_usbsw_state usbsw =
 		en ? RT5081_USBSW_CHG : RT5081_USBSW_USB;
+
+	/* In RECOVERY_BOOT keep USB D+/D- connected to SoC and inform charger
+	 * power_supply + mu3d immediately so TWRP ADB/MTP always works.
+	 * In NORMAL_BOOT use real hardware BC1.2 via rt5081_pmu_irq (EINT4) so
+	 * PC USB (SDP), wall/mCharge chargers (DCP), and cable unplug
+	 * (ovpctrl_uvp_d_evt) are all detected accurately.
+	 */
+	if (en && get_boot_mode() == RECOVERY_BOOT) {
+		dev_info(chg_data->dev, "%s: boot_mode=%d force USB STANDARD_HOST\n",
+			 __func__, get_boot_mode());
+		rt5081_set_usbsw_state(chg_data, RT5081_USBSW_USB);
+		chg_data->pwr_rdy = true;
+		chg_data->chg_type = STANDARD_HOST;
+#ifdef CONFIG_RT5081_PMU_CHARGER_TYPE_DETECT
+		if (chg_data->psy)
+			rt5081_inform_psy_changed(chg_data);
+		else
+			mt_usb_connect();
+#else
+		mt_usb_connect();
+#endif
+		return 0;
+	}
 
 	dev_info(chg_data->dev, "%s: en = %d\n", __func__, en);
 
@@ -1629,6 +1657,52 @@ static int rt5081_set_ircmp_vclamp(struct rt5081_pmu_charger_data *chg_data,
 /* Released interfaces */
 /* =================== */
 
+/*
+ * User charge limit (Pro7Parts "charge limit" / "charging pause").
+ *
+ * Every code path that starts battery charging - charger_manager's
+ * charger_thread, rt5081_plug_in() on cable insertion, the PE+/PE+20
+ * handshakes - ends up in rt5081_enable_charging(). Gating the enable here
+ * is therefore the only place where a user request cannot be overwritten by
+ * a background thread: while the flag is set, an "enable" is simply dropped
+ * and CHG_EN stays cleared. Disable requests always go through.
+ */
+static bool rt5081_user_charge_disable;
+static DEFINE_MUTEX(rt5081_user_charge_lock);
+static struct rt5081_pmu_charger_data *g_rt5081_chg_data;
+
+/* true = charging allowed (default), false = paused by the user */
+bool rt5081_charger_charge_enabled(void)
+{
+	return !rt5081_user_charge_disable;
+}
+EXPORT_SYMBOL_GPL(rt5081_charger_charge_enabled);
+
+int rt5081_charger_set_charge_enabled(bool en)
+{
+	struct rt5081_pmu_charger_data *chg_data = g_rt5081_chg_data;
+	int ret;
+
+	mutex_lock(&rt5081_user_charge_lock);
+	rt5081_user_charge_disable = !en;
+
+	if (!chg_data) {
+		mutex_unlock(&rt5081_user_charge_lock);
+		return -ENODEV;
+	}
+
+	/* Apply immediately, do not wait for the next charger_thread cycle */
+	ret = (en ? rt5081_pmu_reg_set_bit : rt5081_pmu_reg_clr_bit)
+		(chg_data->chip, RT5081_PMU_REG_CHGCTRL2, RT5081_MASK_CHG_EN);
+	mutex_unlock(&rt5081_user_charge_lock);
+
+	dev_info(chg_data->dev, "%s: en = %d, ret = %d\n", __func__, en, ret);
+
+	/* rt5081_pmu_reg_update_bits() returns positive byte count (>0) on success */
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(rt5081_charger_set_charge_enabled);
+
 static int rt5081_enable_charging(struct charger_device *chg_dev, bool en)
 {
 	int ret = 0;
@@ -1636,6 +1710,12 @@ static int rt5081_enable_charging(struct charger_device *chg_dev, bool en)
 		dev_get_drvdata(&chg_dev->dev);
 
 	dev_info(chg_data->dev, "%s: en = %d\n", __func__, en);
+
+	if (en && rt5081_user_charge_disable) {
+		dev_info_ratelimited(chg_data->dev,
+			"%s: charging paused by user, skip enable\n", __func__);
+		return 0;
+	}
 
 	ret = (en ? rt5081_pmu_reg_set_bit : rt5081_pmu_reg_clr_bit)
 		(chg_data->chip, RT5081_PMU_REG_CHGCTRL2, RT5081_MASK_CHG_EN);
@@ -3804,6 +3884,7 @@ static int rt5081_pmu_charger_probe(struct platform_device *pdev)
 	rt5081_pmu_charger_irq_register(pdev);
 	rt5081_dump_register(chg_data->chg_dev);
 	shippingmode_chg_data = chg_data;	// [lidebiao] Added to enter shipping_mode
+	g_rt5081_chg_data = chg_data;	/* user charge limit sysfs backend */
 	/* Schedule work for microB's BC1.2 */
 #if defined(CONFIG_RT5081_PMU_CHARGER_TYPE_DETECT)
 	schedule_work(&chg_data->chgdet_work);
@@ -3836,6 +3917,10 @@ static int rt5081_pmu_charger_remove(struct platform_device *pdev)
 	struct rt5081_pmu_charger_data *chg_data = platform_get_drvdata(pdev);
 
 	if (chg_data) {
+		mutex_lock(&rt5081_user_charge_lock);
+		if (g_rt5081_chg_data == chg_data)
+			g_rt5081_chg_data = NULL;
+		mutex_unlock(&rt5081_user_charge_lock);
 		destroy_workqueue(chg_data->bc12_nstd_wq);
 		charger_device_unregister(chg_data->ls_dev);
 		charger_device_unregister(chg_data->chg_dev);

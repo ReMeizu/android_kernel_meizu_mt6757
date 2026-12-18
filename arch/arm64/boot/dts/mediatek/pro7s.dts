@@ -1,0 +1,1459 @@
+/*
+ * Meizu PRO 7 Standard (pro7s / M1792L)
+ * MediaTek MT6757CD (Helio P25) - ALPS Linux 4.4.15 base
+ *
+ * Board description reverse engineered from the stock boot image DTB
+ * (stock-boot-dtb.dts, MD5 of the phone dump 20261130) and cross checked
+ * against the stock kernel kallsyms.
+ *
+ * Sources per node are marked:
+ *   FACT      - value read directly from stock-boot-dtb.dts / mt6757.dtsi
+ *   INFERENCE - derived from the stock value (same GPIO, different state)
+ *   TODO      - not yet confirmed against the stock image
+ */
+
+/dts-v1/;
+
+#include "mt6757.dtsi"
+
+/ {
+	model = "Meizu PRO 7 Standard (M1792L)";
+	compatible = "mediatek,MT6757", "meizu,pro7s";
+
+	/* Values from stock-boot-dtb.dts /chosen */
+	chosen {
+		bootargs = "console=tty0 console=ttyMT0,921600n1 root=/dev/ram initrd=0x45000000,0x1000000 loglevel=8 androidboot.selinux=permissive androidboot.hardware=mt6757";
+		atag,videolfb-fb_base_h = <0x0>;
+		atag,videolfb-fb_base_l = <0x5e605000>;
+		atag,videolfb-islcmfound = <1>;
+		atag,videolfb-islcm_inited = <0>;
+		atag,videolfb-fps = <6000>;
+		atag,videolfb-vramSize = <0x17bb000>;
+		atag,videolfb-lcmname = "d53g_fhd_dsi_cmd_sec rm67162_hvga_vdo_m1791";
+	};
+
+	/* 8 banks of LPDDR3, tail of the DDR region is CMA movable */
+	reserved-memory {
+		zone-movable-cma-memory {
+			compatible = "mediatek,zone_movable_cma";
+			size = <0 0xffc00000>;
+			/* 256MB alignment */
+			alignment = <0 0x10000000>;
+			alloc-ranges = <0 0xc0000000 1 0x00000000>;
+			status = "okay";
+		};
+	};
+
+	/* Stock DTB LED class devices */
+	led0: led@0 {
+		compatible = "mediatek,red";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led1: led@1 {
+		compatible = "mediatek,green";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led2: led@2 {
+		compatible = "mediatek,blue";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led3: led@3 {
+		compatible = "mediatek,jogball-backlight";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led4: led@4 {
+		compatible = "mediatek,keyboard-backlight";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led5: led@5 {
+		compatible = "mediatek,button-backlight";
+		led_mode = <0>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	led6: led@6 {
+		compatible = "mediatek,lcd-backlight";
+		/* Stock pro7s uses MT65XX_LED_MODE_CUST_LCM (4) -> MIPI DCS 0x51 */
+		led_mode = <4>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	/* vib_timer/vib_limit/vib_vol from stock-boot-dtb.dts */
+	vibrator0: vibrator@0 {
+		compatible = "mediatek,vibrator";
+		vib_timer = <25>;
+		vib_limit = <9>;
+		vib_vol = <9>;
+	};
+};
+
+/*
+ * Pin configuration.
+ * pin encoding is (pin << 8) | func, identical to the encoding used by the
+ * stock DTB (verified: tp eint 0x600 -> GPIO6, tfa reset 0x3300 -> GPIO51).
+ * GPIO numbers are FACT from the stock device nodes.
+ */
+&pio {
+	/* fts_touch@49, touch,irq-gpio = GPIO6 */
+	tp_eint_as_int: tp_eint_as_int {
+		pins_cmd_dat {
+			pins = <0x0600>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	/* fts_touch@49, touch,reset-gpio = GPIO84 */
+	tp_rst_output0: tp_rst_output0 {
+		pins_cmd_dat {
+			pins = <0x5400>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	tp_rst_output1: tp_rst_output1 {
+		pins_cmd_dat {
+			pins = <0x5400>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* Stock DTB tp_v18_output0/1 -> GPIO7 */
+	tp_v18_output0: tp_v18_output0 {
+		pins_cmd_dat {
+			pins = <0x0700>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	tp_v18_output1: tp_v18_output1 {
+		pins_cmd_dat {
+			pins = <0x0700>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* Stock DTB kd_camera_hw1@1a040000 pinctrl states (phandles 0x69..0x73) */
+	camera_pins_default: camdefault {
+	};
+
+	camera_pins_cam0_rst0: cam0@0 {
+		pins_cmd_dat {
+			pins = <0x6e00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	camera_pins_cam0_rst1: cam0@1 {
+		pins_cmd_dat {
+			pins = <0x6e00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	camera_pins_cam1_rst0: cam1@0 {
+		pins_cmd_dat {
+			pins = <0x7600>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	camera_pins_cam1_rst1: cam1@1 {
+		pins_cmd_dat {
+			pins = <0x7600>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	camera_pins_mipi_sel0: mipi_sel@0 {
+		pins_cmd_dat {
+			pins = <0x5500>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	camera_pins_mipi_sel1: mipi_sel@1 {
+		pins_cmd_dat {
+			pins = <0x5500>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	camera_pins_twl80125_en0: twl80125_en@0 {
+		pins_cmd_dat {
+			pins = <0x5700>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	camera_pins_twl80125_en1: twl80125_en@1 {
+		pins_cmd_dat {
+			pins = <0x5700>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	camera_pins_cam2_rst0: cam2@0 {
+		pins_cmd_dat {
+			pins = <0x6f00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	camera_pins_cam2_rst1: cam2@1 {
+		pins_cmd_dat {
+			pins = <0x6f00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* sub_touch@38, sub_touch,irq-gpio = GPIO9 */
+	sub_tp_eint_as_int: sub_tp_eint_as_int {
+		pins_cmd_dat {
+			pins = <0x0900>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	/* sub_touch@38, sub_touch,reset-gpio = GPIO107 */
+	sub_tp_rst_output0: sub_tp_rst_output0 {
+		pins_cmd_dat {
+			pins = <0x6b00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	sub_tp_rst_output1: sub_tp_rst_output1 {
+		pins_cmd_dat {
+			pins = <0x6b00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* Stock DTB pwoutput0/1 -> GPIO101 */
+	sub_tp_pw_output0: sub_tp_pw_output0 {
+		pins_cmd_dat {
+			pins = <0x6500>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	sub_tp_pw_output1: sub_tp_pw_output1 {
+		pins_cmd_dat {
+			pins = <0x6500>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* tfa98xx@34, reset-gpio = GPIO51 -> tfa@0 / tfa@1 */
+	tfa_rst0: tfa_rst0 {
+		pins_cmd_dat {
+			pins = <0x3300>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	tfa_rst1: tfa_rst1 {
+		pins_cmd_dat {
+			pins = <0x3300>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* tfa98xx@34 irq-gpio = GPIO12 -> tfa@2 */
+	tfa_eint: tfa_eint {
+		pins_cmd_dat {
+			pins = <0x0c00>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	/* cs43130@30 reset-gpio = GPIO14 -> cs43130@0 / @1 */
+	cs43130_gpio_reset_low: cs43130_gpio_reset_low {
+		pins_cmd_dat {
+			pins = <0x0e00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	cs43130_gpio_reset_high: cs43130_gpio_reset_high {
+		pins_cmd_dat {
+			pins = <0x0e00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* cs43130@30 interrupts on EINT GPIO11 -> cs43130@2 */
+	cirrus_cs43130_gpio_eint: cirrus_cs43130_gpio_eint {
+		pins_cmd_dat {
+			pins = <0x0b00>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	/* Motor@5a default/low_cfg/high_cfg -> GPIO117 */
+	motor_pins_default: motor_pins_default {
+	};
+
+	motor_pins_low: motor_pins_low {
+		pins_cmd_dat {
+			pins = <0x7500>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	motor_pins_high: motor_pins_high {
+		pins_cmd_dat {
+			pins = <0x7500>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	/* fingerprint_irq -> GPIO10, miso -> GPIO95 (0x5f) */
+	fingerprint_irq: fingerprint_irq {
+		pins_cmd_dat {
+			pins = <0x0a00>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+
+	miso_spi: miso_spi {
+		pins_cmd_dat {
+			pins = <0x5f01>;
+		};
+	};
+
+	miso_pullhigh: miso_pullhigh {
+		pins_cmd_dat {
+			pins = <0x5f00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	miso_pulllow: miso_pulllow {
+		pins_cmd_dat {
+			pins = <0x5f00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	/* Stock-boot-dtb.dts state_reset_high/low (~line 1420-1440):
+	 * Goodix reset pin = GPIO115 (0x7300), slew-rate 1, output-high/low */
+	state_reset_high: state_reset_high {
+		pins_cmd_dat {
+			pins = <0x7300>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	state_reset_low: state_reset_low {
+		pins_cmd_dat {
+			pins = <0x7300>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	/* Stock-boot-dtb.dts mtkfb@0 pinctrl states (phandles 0x1d..0x2a) */
+	disp_pins_default: disp_pins_default {
+	};
+
+	disp_mode_te_gpio: disp_mode_te_gpio {
+		pins_cmd_dat {
+			pins = <0x2c00>;
+		};
+	};
+
+	disp_mode_te_te: disp_mode_te_te {
+		pins_cmd_dat {
+			pins = <0x2c01>;
+		};
+	};
+
+	disp_mode_te1_te: disp_mode_te1_te {
+		pins_cmd_dat {
+			pins = <0xbe01>;
+		};
+	};
+
+	disp_lcm_rst_out0_gpio: disp_lcm_rst_out0_gpio {
+		pins_cmd_dat {
+			pins = <0x9e00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	disp_lcm_rst_out1_gpio: disp_lcm_rst_out1_gpio {
+		pins_cmd_dat {
+			pins = <0x9e00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	disp_lcm1_rst_out0_gpio: disp_lcm1_rst_out0_gpio {
+		pins_cmd_dat {
+			pins = <0xbf00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	disp_lcm1_rst_out1_gpio: disp_lcm1_rst_out1_gpio {
+		pins_cmd_dat {
+			pins = <0xbf00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	disp_lcd_vci2v8_on_gpio: disp_lcd_vci2v8_on_gpio {
+		pins_cmd_dat {
+			pins = <0x6c00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	disp_lcd_vci2v8_off_gpio: disp_lcd_vci2v8_off_gpio {
+		pins_cmd_dat {
+			pins = <0x6c00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	disp_lcd_vio1v8_on_gpio: disp_lcd_vio1v8_on_gpio {
+		pins_cmd_dat {
+			pins = <0x9d00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	disp_lcd_vio1v8_off_gpio: disp_lcd_vio1v8_off_gpio {
+		pins_cmd_dat {
+			pins = <0x9d00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+
+	disp_lcd_dvdd1v8_on_gpio: disp_lcd_dvdd1v8_on_gpio {
+		pins_cmd_dat {
+			pins = <0x0700>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	disp_lcd_dvdd1v8_off_gpio: disp_lcd_dvdd1v8_off_gpio {
+		pins_cmd_dat {
+			pins = <0x0700>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+	/* Stock-boot-dtb.dts gpslna@0/@1/@2 pins_cmd_dat bodies (phandles
+	 * 0x61/0x62/0x63), GPIO114 (pins 0x7200) verbatim from stock.
+	 */
+	gpslna_state_init: gpslna_state_init {
+		pins_cmd_dat {
+			pins = <0x7200>;
+			slew-rate = <0x00>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	gpslna_state_oh: gpslna_state_oh {
+		pins_cmd_dat {
+			pins = <0x7200>;
+			slew-rate = <0x01>;
+			output-high;
+		};
+	};
+
+	gpslna_state_ol: gpslna_state_ol {
+		pins_cmd_dat {
+			pins = <0x7200>;
+			slew-rate = <0x01>;
+			output-low;
+		};
+	};
+	/* Stock-boot-dtb.dts audio AFE/I2S pinctrl states, pins_cmd*_dat
+	 * bodies verbatim (stock phandles 0x51..0x5d). GPIO149/150/151 =
+	 * I2S0 BCK/WS/DAT for the TFA98xx path, GPIO24/26/27/28 func 6 = the
+	 * smartpa I2S pads selected by AudDrv_GPIO_SMARTPA_Select at probe.
+	 */
+	aud_clk_mosi_off: aud_clk_mosi_off {
+		pins_cmd0_dat {
+			pins = <0x9500>;
+		};
+	};
+
+	aud_clk_mosi_on: aud_clk_mosi_on {
+		pins_cmd0_dat {
+			pins = <0x9501>;
+		};
+	};
+
+	aud_dat_mosi_off: aud_dat_mosi_off {
+		pins_cmd1_dat {
+			pins = <0x9600>;
+			slew-rate = <0x00>;
+			bias-pull-up = <0x00>;
+		};
+	};
+
+	aud_dat_mosi_on: aud_dat_mosi_on {
+		pins_cmd1_dat {
+			pins = <0x9601>;
+		};
+	};
+
+	aud_dat_miso_off: aud_dat_miso_off {
+		pins_cmd2_dat {
+			pins = <0x9700>;
+		};
+	};
+
+	aud_dat_miso_on: aud_dat_miso_on {
+		pins_cmd2_dat {
+			pins = <0x9701>;
+		};
+	};
+
+	audhpdepophigh: audhpdepophigh {
+		pins_cmd_dat {
+			pins = <0x1800>;
+			slew-rate = <0x01>;
+			output-high;
+		};
+	};
+
+	audhpdepoplow: audhpdepoplow {
+		pins_cmd_dat {
+			pins = <0x1800>;
+			slew-rate = <0x01>;
+			output-low;
+		};
+	};
+
+	aud_pins_smartpa_on: aud_pins_smartpa_on {
+		pins_cmd0_dat {
+			pins = <0x1806>;
+		};
+
+		pins_cmd1_dat {
+			pins = <0x1a06>;
+		};
+
+		pins_cmd2_dat {
+			pins = <0x1b06>;
+		};
+
+		pins_cmd3_dat {
+			pins = <0x1c06>;
+		};
+	};
+
+	aud_clk_mosi_pull_high: aud_clk_mosi_pull_high {
+		pins_cmd_dat {
+			pins = <0x9500>;
+			slew-rate = <0x01>;
+			output-high;
+		};
+	};
+
+	aud_clk_mosi_pull_low: aud_clk_mosi_pull_low {
+		pins_cmd_dat {
+			pins = <0x9500>;
+			slew-rate = <0x01>;
+			output-low;
+		};
+	};
+
+	aud_i2s1_dac_2_mode0: aud_i2s1_dac_2_mode0 {
+		pins_cmd0_dat {
+			pins = <0x1200>;
+			slew-rate = <0x01>;
+			output-low;
+			bias-pull-down = <0x00>;
+		};
+
+		pins_cmd1_dat {
+			pins = <0x1300>;
+			slew-rate = <0x01>;
+			output-low;
+			bias-pull-down = <0x00>;
+		};
+
+		pins_cmd2_dat {
+			pins = <0x1400>;
+			slew-rate = <0x01>;
+			output-low;
+			bias-pull-down = <0x00>;
+		};
+	};
+
+	aud_i2s1_dac_2_mode1: aud_i2s1_dac_2_mode1 {
+		pins_cmd0_dat {
+			pins = <0x1206>;
+		};
+
+		pins_cmd1_dat {
+			pins = <0x1306>;
+		};
+
+		pins_cmd2_dat {
+			pins = <0x1406>;
+		};
+	};
+
+	/* Stock-boot-dtb.dts accdetdefault (phandle 0x2b) — empty node */
+	accdet_pins_default: accdetdefault {
+	};
+
+	/* Stock-boot-dtb.dts accdeteint@0 (phandle 0x2c) — GPIO0,
+	 * slew-rate 0, bias-disable; pins encoded as <gpio<<8|func> like the
+	 * rest of this file (stock "pins = <0x00>" = GPIO0 func 0).
+	 */
+	accdet_pins_eint: accdeteint {
+		pins_cmd_dat {
+			pins = <0x0000>;
+			slew-rate = <0>;
+			bias-disable;
+		};
+	};
+};
+
+/* EMMC (MSDC0) - 8 bit, HS400 capable, non removable */
+&mmc0 {
+	status = "okay";
+	clk_src = /bits/ 8 <1>;
+	bus-width = <8>;
+	max-frequency = <0xbebc200>;
+	cap-mmc-highspeed;
+	msdc-sys-suspend;
+	mmc-ddr-1_8v;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	non-removable;
+	host_function = /bits/ 8 <0>;
+	max_seg_size = <0x10000>;
+	max_segs = <0x400>;
+	max_req_size = <0x100000>;
+	hs400-ds-delay = <0x12814>;
+	vmmc-supply = <&mt_pmic_vemc_ldo_reg>;
+	vcore-supply = <&mt_pmic_vcore_buck_reg>;
+};
+
+/* MicroSD (MSDC1) */
+&mmc1 {
+	status = "disabled";
+	clk_src = /bits/ 8 <0>;
+	bus-width = <4>;
+	max-frequency = <0xbebc200>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
+	vmmc-supply = <&mt_pmic_vmch_ldo_reg>;
+	vqmmc-supply = <&mt_pmic_vmc_ldo_reg>;
+	/* Stock-boot-dtb.dts cd-gpios = <pio 3 0>; GPIO14 is the CS43130 reset */
+	cd-gpios = <&pio 3 0>;
+	host_function = /bits/ 8 <1>;
+	max_seg_size = <0x10000>;
+	max_segs = <0x400>;
+	max_req_size = <0x100000>;
+};
+
+/* ------------------------------------------------------------------------
+ * I2C buses. Bus numbering follows the stock DTB (i2c@/id property).
+ * ------------------------------------------------------------------------ */
+
+/* i2c0 (11007000) - touch power, cameras, haptic */
+&i2c0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+
+	i2c_lcd_bias@3e {
+		compatible = "mediatek,i2c_lcd_bias";
+		reg = <0x3e>;
+		status = "okay";
+	};
+
+	camera_sub@2d {
+		compatible = "mediatek,camera_sub";
+		reg = <0x2d>;
+		status = "okay";
+	};
+
+	camera_main_two_af@0c {
+		compatible = "mediatek,camera_main_two_af";
+		reg = <0x0c>;
+		status = "okay";
+	};
+
+	camera_main_two@10 {
+		compatible = "mediatek,camera_main_two";
+		reg = <0x10>;
+		status = "okay";
+	};
+
+	/* Stock node is "motor@5a" with compatible "ti, drv260x"
+	 * (leading space is a stock bug); normalised to ti,drv260x here.
+	 * TODO: K7 haptic driver binds "ti,drv2604" - keep both listed.
+	 */
+	motor@5a {
+		compatible = "ti,drv2604", "ti,drv260x";
+		reg = <0x5a>;
+		status = "okay";
+		mode = <0>;
+		library-sel = <6>;
+		pinctrl-names = "default", "low_cfg", "high_cfg";
+		pinctrl-0 = <&motor_pins_default>;
+		pinctrl-1 = <&motor_pins_low>;
+		pinctrl-2 = <&motor_pins_high>;
+	};
+};
+
+/* i2c6 (11008000) - unused in the stock DTB */
+&i2c6 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+};
+
+/* i2c7 (11009000) - unused in the stock DTB (buffer mode) */
+&i2c7 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+};
+
+/* i2c3 (1100f000) - bq27532 fuel gauge @0x55, 100 kHz */
+&i2c3 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <100000>;
+	mediatek,use-open-drain;
+
+	bq27532@55 {
+		compatible = "mediatek,bq27532";
+		reg = <0x55>;
+		status = "okay";
+	};
+
+	/* TWL80125 camera LDO on i2c3 @0x50 (GPIO87 enable) */
+	twl80125@50 {
+		compatible = "mediatek,twl80125", "ti,twl80125";
+		reg = <0x50>;
+		status = "okay";
+	};
+};
+
+/* i2c5 (11011000) - RT5081 PMU + USB type C, 340 kHz push-pull */
+&i2c5 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <340000>;
+	mediatek,use-push-pull;
+
+	usb_type_c@4e {
+		compatible = "mediatek,usb_type_c";
+		reg = <0x4e>;
+		status = "okay";
+	};
+
+	type_c_port0 {
+		rt-dual,supported_modes = <0>;	/* 0: dfp/ufp, 1: dfp, 2: ufp */
+		rt-tcpc,name = "type_c_port0";
+		rt-tcpc,role_def = <4>;		/* Try.SNK */
+		rt-tcpc,rp_level = <0>;		/* Default */
+		rt-tcpc,notifier_supply_num = <2>;
+		rt5081pd,intr_gpio_num = <0x58>;
+
+		pd-data {
+			pd,source-pdo-size = <1>;
+			pd,source-pdo-data = <0x19032>;	/* 5V, 3A */
+			pd,sink-pdo-size = <2>;
+			pd,sink-pdo-data = <0x190c8 0x190c8>;	/* 5V, 2A */
+			pd,id-vdo-size = <3>;
+			pd,id-vdo-data = <0xd40029cf 0x0 0x00010000>;
+		};
+
+		dpm_caps {
+			local_dr_power;
+			local_dr_data;
+			local_usb_comm;
+			local_vconn_supply;
+			attemp_enter_dp_mode;
+			attemp_discover_cable;
+			attemp_discover_id;
+			pr_check = <0>;
+			pr_check_gp_source;
+			dr_check = <0>;
+			nk_prefer_low_voltage;
+			snk_ignore_mismatch_current;
+		};
+	};
+
+	rt5081_pmu@34 {
+		status = "okay";
+		compatible = "richtek,rt5081_pmu";
+		reg = <0x34>;
+	};
+};
+
+/* i2c1 (11014000) - ALS/PS, magnetometer, charger, compass */
+&i2c1 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+
+	swithing_charger@6a {
+		compatible = "mediatek,swithing_charger";
+		reg = <0x6a>;
+		status = "okay";
+	};
+
+	speaker_amp@34 {
+		compatible = "mediatek,speaker_amp";
+		reg = <0x34>;
+		status = "okay";
+	};
+
+	/* Stock apds9922@53 (ROHM ALS/PS) */
+	apds9922@53 {
+		compatible = "mediatek,apds9922";
+		reg = <0x53>;
+		status = "okay";
+	};
+
+	/* Stock stk3311sr@48 */
+	stk3311sr@48 {
+		compatible = "mediatek,stk3x1x";
+		interrupt-parent = <&eintc>;
+		interrupts = <3 2>;
+		debounce = <3 0>;
+		reg = <0x48>;
+		status = "okay";
+		stk,state-reg = <0x00>;
+		stk,psctrl-reg = <0x31>;
+		stk,alsctrl-reg = <0x3a>;
+		stk,ledctrl-reg = <0xff>;
+		stk,wait-reg = <0x0f>;
+		stk,ps-thd-h = <0x250>;
+		stk,ps-thd-l = <0x240>;
+		stk,transmittance = <0x10c>;
+		stk,int_reg = <0x03>;
+		stk,thred_delt = <0x45>;
+		stk,gpio = <0x03>;
+	};
+
+	/* ROHM BH1745 ALS on i2c1 @0x38 (K7 driver mtk-bh1745) */
+	bh1745@38 {
+		compatible = "mediatek,bh1745";
+		reg = <0x38>;
+		status = "okay";
+	};
+
+	/* MMC3530x magnetometer @0x30 */
+	mmc3530@30 {
+		compatible = "mediatek,mmc3530";
+		reg = <0x30>;
+		status = "okay";
+	};
+
+	/* Stock second compass @0x0c */
+	akm09911_st480@c {
+		compatible = "mediatek,akm09911";
+		reg = <0x0c>;
+		status = "okay";
+	};
+
+	/* Stock @0x1e, ALS-adjacent part from the same vendor block */
+	af8133@1e {
+		compatible = "mediatek,af8133";
+		reg = <0x1e>;
+		status = "okay";
+	};
+};
+
+/* i2c2 (11015000) - smart PA, Cirrus DAC, IMU, 200 kHz */
+&i2c2 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <200000>;
+	mediatek,use-open-drain;
+
+	tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x34>;
+		nxp,tfa_max-vol-steps = <0x01>;
+		reset-gpio = <&pio 51 0>;
+		irq-gpio = <&pio 12 0>;
+		pinctrl-names = "tfa_rst0", "tfa_rst1", "tfa_eint";
+		pinctrl-0 = <&tfa_rst0>;
+		pinctrl-1 = <&tfa_rst1>;
+		pinctrl-2 = <&tfa_eint>;
+		status = "okay";
+	};
+
+	cs43130@30 {
+		compatible = "cirrus,cs43130";
+		reg = <0x30>;
+		cirrus,xtal-ibias = <0x02>;
+		cirrus,pcm-volume-a = <0x28>;
+		cirrus,pcm-volume-b = <0x28>;
+		pinctrl-names = "cirrus_cs43130_gpio_eint",
+				"cs43130_gpio_reset_low",
+				"cs43130_gpio_reset_high";
+		pinctrl-0 = <&cirrus_cs43130_gpio_eint>;
+		pinctrl-1 = <&cs43130_gpio_reset_low>;
+		pinctrl-2 = <&cs43130_gpio_reset_high>;
+		reset-gpio = <&pio 14 0>;
+		VP-supply = <&vbuck_boost>;
+		VA-supply = <&va_1v8>;
+		VL-supply = <&vcp_1v8>;
+		VD-supply = <&vcp_1v8>;
+		VCP-supply = <&vcp_1v8>;
+		interrupt-parent = <&eintc>;
+		interrupts = <11 2>;
+		debounce = <11 100>;
+		status = "okay";
+	};
+
+	/* Stock lsm6ds3@6a on i2c2 */
+	lsm6ds3@6a {
+		compatible = "mediatek,lsm6ds3";
+		reg = <0x6a>;
+		status = "okay";
+	};
+
+	/* InvenSense ICM20608D accel+gyro @0x68 */
+	icm20608d@68 {
+		compatible = "inven,icm20608d";
+		reg = <0x68>;
+		interrupt-parent = <&eintc>;
+		interrupts = <1 1>;
+		axis_map_x = <0x01>;
+		axis_map_y = <0x00>;
+		axis_map_z = <0x02>;
+		negate_x = <0x01>;
+		negate_y = <0x00>;
+		negate_z = <0x00>;
+		poll_interval = <0xc8>;
+		min_interval = <0x05>;
+		inven,secondary_reg = <0x0f>;
+		inven,secondary_type = "none";
+		inven,secondary_name = "ak8963";
+		inven,aux_reg = <0x76>;
+		inven,aux_type = "none";
+		inven,aux_name = "bmp280";
+		status = "okay";
+	};
+};
+
+/* i2c8 (11016000) - unused in the stock DTB (buffer mode) */
+&i2c8 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+};
+
+/* i2c4 (11017000) - main and secondary touch, main camera */
+&i2c4 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+
+	camera_main@1a {
+		compatible = "mediatek,camera_main";
+		reg = <0x1a>;
+		status = "okay";
+	};
+
+	camera_main_af@0c {
+		compatible = "mediatek,camera_main_af";
+		reg = <0x0c>;
+		status = "okay";
+	};
+
+	fts_touch@49 {
+		compatible = "st,fts";
+		reg = <0x49>;
+		touch,pwr-avdd-name = "vgp2";
+		touch,pwr-dvdd-name = "vcamd2";
+		vgp2-supply = <&mt_pmic_vgp2_ldo_reg>;
+		touch,irq-gpio = <&pio 6 0>;
+		touch,irq-on-state = <0>;
+		touch,irq-flags = <0x2008>;
+		touch,reset-gpio = <&pio 84 0>;
+		touch,reset-on-state = <0>;
+		touch,reset-delay-ms = <100>;
+		touch,reset-active-ms = <20>;
+		pinctrl-names = "state_tp_eint_as_int",
+				"state_tp_rst_output0",
+				"state_tp_rst_output1",
+				"state_tp_v18_output0",
+				"state_tp_v18_output1";
+		pinctrl-0 = <&tp_eint_as_int>;
+		pinctrl-1 = <&tp_rst_output0>;
+		pinctrl-2 = <&tp_rst_output1>;
+		pinctrl-3 = <&tp_v18_output0>;
+		pinctrl-4 = <&tp_v18_output1>;
+	};
+
+	sub_touch@38 {
+		compatible = "focaltech,sub_fts";
+		reg = <0x38>;
+		sub_touch,regulator_vdd = "vmch";
+		sub_touch,irq-gpio = <&pio 9 0>;
+		sub_touch,reset-gpio = <&pio 107 0>;
+		focaltech,name = "focaltech";
+		focaltech,family-id = <0x0e>;
+		focaltech,display-coords = <0 0 240 536>;
+		focaltech,panel-coords = <0 0 240 536>;
+		focaltech,button-map = <0x46 0x96 0x38b>;
+		focaltech,no-force-update;
+		focaltech,group-id = <0x01>;
+		focaltech,hard-reset-delay-ms = <200>;
+		focaltech,soft-reset-delay-ms = <200>;
+		focaltech,num-max-touches = <0x0a>;
+		focaltech,fw-name = "FT_Upgrade_App.i";
+		focaltech,fw-delay-aa-ms = <0x32>;
+		focaltech,fw-delay-55-ms = <0x1e>;
+		focaltech,fw-upgrade-id1 = <0x79>;
+		focaltech,fw-upgrade-id2 = <0x03>;
+		focaltech,fw-delay-readid-ms = <0x0a>;
+		focaltech,fw-delay-era-flsh-ms = <0x7d0>;
+		pinctrl-names = "state_eint_as_int",
+				"state_rst_output0",
+				"state_rst_output1",
+				"state_pw_output0",
+				"state_pw_output1";
+		pinctrl-0 = <&sub_tp_eint_as_int>;
+		pinctrl-1 = <&sub_tp_rst_output0>;
+		pinctrl-2 = <&sub_tp_rst_output1>;
+		pinctrl-3 = <&sub_tp_pw_output0>;
+		pinctrl-4 = <&sub_tp_pw_output1>;
+	};
+};
+
+/* Goodix fingerprint on SPI0 chip select 0 */
+&spi0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	fingerprint@0 {
+		compatible = "goodix,goodix-fp";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		/* Stock fp_pwr-supply -> rt5081_ldo (stock-boot-dtb.dts line 4884, phandle 0x39) */
+		fp_pwr-supply = <&rt5081_ldo_reg>;
+		netlink-event = <29>;
+		status = "okay";
+	};
+};
+
+/* Stock-boot-dtb.dts fingerprint@0 fp_pwr-supply node rt5081_ldo (line 4884):
+ * regulator-min-microvolt 2800000, regulator-max-microvolt 3200000 */
+&rt5081_ldo_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <3200000>;
+};
+
+/* Stock-boot-dtb.dts mediatek,goodix-fp (line 4305): interrupt-parent eintc (0x0f),
+ * interrupts <0x0a 0x01> (EINT10), debounce <0x0a 0x00>, six pinctrl states */
+&goodix_fp {
+	interrupt-parent = <&eintc>;
+	interrupts = <0x0a 0x01>;
+	debounce = <0x0a 0x00>;
+	pinctrl-names = "fingerprint_irq", "miso_spi", "miso_pullhigh", "miso_pulllow", "reset_high", "reset_low";
+	pinctrl-0 = <&fingerprint_irq>;
+	pinctrl-1 = <&miso_spi>;
+	pinctrl-2 = <&miso_pullhigh>;
+	pinctrl-3 = <&miso_pulllow>;
+	pinctrl-4 = <&state_reset_high>;
+	pinctrl-5 = <&state_reset_low>;
+};
+
+/* Board-level fixed regulators, fuelgauge EINT, sub-backlight, hall (from stock-boot-dtb.dts) */
+/ {
+	va_1v8: va-18v-regulator {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&pio 16 1>;
+		regulator-name = "va_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	vcp_1v8: vcp-18v-regulator {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&pio 16 1>;
+		regulator-name = "vcp_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	vbuck_boost: vbuck-boost-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vbuck_boost";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	fuelgauge-intr {
+		compatible = "ti,bq27532_int-eint";
+		bq27532_int_gpio = <5>;
+	};
+
+	led@7 {
+		compatible = "mediatek,sub-backlight";
+		led_mode = <4>;
+		data = <1>;
+		pwm_config = <0 0 0 0 0>;
+	};
+
+	dsi_te_1 {
+		compatible = "mediatek, dsi_te_1-eint";
+		status = "disabled";
+	};
+
+	hall@0 {
+		compatible = "meizu, hall";
+		interrupt-parent = <&eintc>;
+		interrupts = <13 8>;
+		debounce = <13 32000>;
+		status = "okay";
+	};
+
+	hall_state@0 {
+		compatible = "meizu, hall-key";
+	};
+
+	usb-thermal {
+		compatible = "usb-cooling-device";
+	};
+};
+
+&kd_camera_hw1 {
+	pinctrl-names = "default",
+			"cam0_rst0", "cam0_rst1",
+			"cam1_rst0", "cam1_rst1",
+			"cam_mipi_switch_sel_0", "cam_mipi_switch_sel_1",
+			"twl80125_en_0", "twl80125_en_1",
+			"cam2_rst0", "cam2_rst1";
+	pinctrl-0 = <&camera_pins_default>;
+	pinctrl-1 = <&camera_pins_cam0_rst0>;
+	pinctrl-2 = <&camera_pins_cam0_rst1>;
+	pinctrl-3 = <&camera_pins_cam1_rst0>;
+	pinctrl-4 = <&camera_pins_cam1_rst1>;
+	pinctrl-5 = <&camera_pins_mipi_sel0>;
+	pinctrl-6 = <&camera_pins_mipi_sel1>;
+	pinctrl-7 = <&camera_pins_twl80125_en0>;
+	pinctrl-8 = <&camera_pins_twl80125_en1>;
+	pinctrl-9 = <&camera_pins_cam2_rst0>;
+	pinctrl-10 = <&camera_pins_cam2_rst1>;
+	/* (stock-boot-Image Get_Cam_Regulator 0xffffffc000625d88):
+	 * Stock Flyme left vcama_sub/vcamd_sub at vcama2/vcamd2 in stock DTB
+	 * and hardcoded regulator_get("vcama1")/"vcamd1" in C because fts_touch
+	 * owns vcamd2. Override here so kd_sensorlist powers S5K3P8SP AVDD/DVDD. */
+	vcama_sub-supply = <&mt_pmic_vcama1_ldo_reg>;
+	vcamd_sub-supply = <&mt_pmic_vcamd1_ldo_reg>;
+	status = "okay";
+};
+
+/* Stock-boot-dtb.dts mtkfb@0 display pinctrl binding */
+&mtkfb {
+	pinctrl-names = "default",
+			"mode_te_gpio",
+			"mode_te_te",
+			"mode_te1_te",
+			"lcm_rst_out0_gpio",
+			"lcm_rst_out1_gpio",
+			"lcm1_rst_out0_gpio",
+			"lcm1_rst_out1_gpio",
+			"lcd_vci2v8_on_gpio",
+			"lcd_vci2v8_off_gpio",
+			"lcd_vio1v8_on_gpio",
+			"lcd_vio1v8_off_gpio",
+			"lcd_dvdd1v8_on_gpio",
+			"lcd_dvdd1v8_off_gpio";
+	pinctrl-0 = <&disp_pins_default>;
+	pinctrl-1 = <&disp_mode_te_gpio>;
+	pinctrl-2 = <&disp_mode_te_te>;
+	pinctrl-3 = <&disp_mode_te1_te>;
+	pinctrl-4 = <&disp_lcm_rst_out0_gpio>;
+	pinctrl-5 = <&disp_lcm_rst_out1_gpio>;
+	pinctrl-6 = <&disp_lcm1_rst_out0_gpio>;
+	pinctrl-7 = <&disp_lcm1_rst_out1_gpio>;
+	pinctrl-8 = <&disp_lcd_vci2v8_on_gpio>;
+	pinctrl-9 = <&disp_lcd_vci2v8_off_gpio>;
+	pinctrl-10 = <&disp_lcd_vio1v8_on_gpio>;
+	pinctrl-11 = <&disp_lcd_vio1v8_off_gpio>;
+	pinctrl-12 = <&disp_lcd_dvdd1v8_on_gpio>;
+	pinctrl-13 = <&disp_lcd_dvdd1v8_off_gpio>;
+	status = "okay";
+};
+
+/* Stock-boot-dtb.dts consys@18070000 pinctrl wiring (pinctrl-0 is the
+ * same shared empty default node as the display block, stock phandle 0x1d).
+ */
+&consys {
+	pinctrl-names = "default",
+			"gps_lna_state_init",
+			"gps_lna_state_oh",
+			"gps_lna_state_ol";
+	pinctrl-0 = <&disp_pins_default>;
+	pinctrl-1 = <&gpslna_state_init>;
+	pinctrl-2 = <&gpslna_state_oh>;
+	pinctrl-3 = <&gpslna_state_ol>;
+	status = "okay";
+};
+
+/* Stock-boot-dtb.dts keypad@10010000 mediatek,kpd-* properties verbatim
+ * (power/volume keys; without them kpd maps every HW key to Linux keycode 0).
+ */
+&keypad {
+	mediatek,kpd-key-debounce = <0x400>;
+	mediatek,kpd-sw-pwrkey = <0x74>;
+	mediatek,kpd-hw-pwrkey = <0x08>;
+	mediatek,kpd-sw-rstkey = <0x66>;
+	mediatek,kpd-hw-rstkey = <0x11>;
+	mediatek,kpd-use-extend-type = <0x00>;
+	mediatek,kpd-hw-map-num = <0x48>;
+	mediatek,kpd-hw-init-map = <0x72 0x73 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00>;
+	mediatek,kpd-pwrkey-eint-gpio = <0x00>;
+	mediatek,kpd-pwkey-gpio-din = <0x00>;
+	mediatek,kpd-hw-recovery-key = <0x01>;
+	mediatek,kpd-hw-factory-key = <0x00>;
+	status = "okay";
+};
+
+/* Stock-boot-dtb.dts mt6355 node: interrupt-parent = eintc (stock
+ * phandle 0x0f = eintc@1000b000 "mediatek,mt-eic"), EINT152, debounce 1 ms.
+ * Without this pmic_irq.c never requests "pmic-eint": no power key, no
+ * PMIC homekey, no charger-detect interrupt.
+ */
+&mt6355_pmic {
+	interrupt-parent = <&eintc>;
+	interrupts = <152 4>;
+	debounce = <152 1000>;
+	status = "okay";
+};
+
+/* Stock-boot-dtb.dts mt_soc_dl1_pcm@11220000 pinctrl wiring, names and
+ * order verbatim; the kernel audio gpio helper (mtk-auddrv-gpio.c) looks the
+ * states up on this node by name.
+ */
+&audgpio {
+	pinctrl-names = "aud_clk_mosi_off", "aud_clk_mosi_on",
+			"aud_dat_mosi_off", "aud_dat_mosi_on",
+			"aud_dat_miso_off", "aud_dat_miso_on",
+			"hpdepop-pullhigh", "hpdepop-pulllow",
+			"aud_smartpa_on",
+			"aud_clk_mosi_pull_high", "aud_clk_mosi_pull_low",
+			"aud_i2s1_dac_2_mode0", "aud_i2s1_dac_2_mode1";
+	pinctrl-0 = <&aud_clk_mosi_off>;
+	pinctrl-1 = <&aud_clk_mosi_on>;
+	pinctrl-2 = <&aud_dat_mosi_off>;
+	pinctrl-3 = <&aud_dat_mosi_on>;
+	pinctrl-4 = <&aud_dat_miso_off>;
+	pinctrl-5 = <&aud_dat_miso_on>;
+	pinctrl-6 = <&audhpdepophigh>;
+	pinctrl-7 = <&audhpdepoplow>;
+	pinctrl-8 = <&aud_pins_smartpa_on>;
+	pinctrl-9 = <&aud_clk_mosi_pull_high>;
+	pinctrl-10 = <&aud_clk_mosi_pull_low>;
+	pinctrl-11 = <&aud_i2s1_dac_2_mode0>;
+	pinctrl-12 = <&aud_i2s1_dac_2_mode1>;
+	status = "okay";
+};
+
+/* Dead power key / mBack press (k33). mt_eint_domain_xlate_onetwocell()
+ * in irq-mtk-eic.c treats the interrupt cell as a GPIO number:
+ * mt_gpio_to_irq() -> gpio_to_eint() tries builtin_mapping (gpio + current
+ * pin mode) first, then mapping_table, else linear. Our eintc had
+ * mapping_table_entry=0 and no tables, so <152 4> on &mt6355_pmic became
+ * EINT152 linearly. k33 eint_regs dump: w4 raw bit22 (EINT150) active-high
+ * while PMIC INT_STA(0xc48)=1 / INT_STATUS5(0x85e)=0x400 /
+ * INT_STATUS6(0x860)=0x100 pending and PWRAP EINT_STA(0x38)=1; EINT152
+ * inactive. Stock DTB (stock-boot-dtb.dts 2069-2075) builtin_mapping has
+ * <0x98 0x01 0x96> = GPIO152 in mode 1 (PWRAP_SPI0_MI, its live mode) ->
+ * EINT150. Tables below copied verbatim from stock lines 2070/2073/2074/2075;
+ * every other existing DT EINT user keeps its number (identity entries /
+ * mode-0 gpio has no builtin match). &mt6355_pmic stays <152 4>: the cell is
+ * a GPIO number on stock too.
+ */
+/* Stock-boot-dtb.dts 2017-2028 (consumed by eccci/port_rpc.c:get_md_gpio_info) */
+&gpio_usage_mapping {
+	GPIO_FDD_BAND_SUPPORT_DETECT_2ND_PIN = <0x21>;
+	GPIO_FDD_BAND_SUPPORT_DETECT_1ST_PIN = <0x23>;
+	GPIO_SIM2_SIO = <0x24>;
+	GPIO_SIM2_SRST = <0x25>;
+	GPIO_SIM2_SCLK = <0x26>;
+	GPIO_SIM1_SCLK = <0x27>;
+	GPIO_SIM1_SRST = <0x28>;
+	GPIO_SIM1_SIO = <0x29>;
+	GPIO_SIM1_HOT_PLUG = <0x2e>;
+};
+
+&eintc {
+	mediatek,mapping_table_entry = <0x8e>;
+	mediatek,mapping_table = <0x00 0x00 0x01 0x01 0x02 0x02 0x03 0x03 0x04 0x04 0x05 0x05 0x06 0x06 0x07 0x07 0x08 0x08 0x09 0x09 0x0a 0x0a 0x0b 0x0b 0x0c 0x0c 0x0d 0x0d 0x0e 0x0e 0x0f 0x0f 0x10 0x10 0x11 0x11 0x12 0x12 0x13 0x13 0x14 0x14 0x15 0x15 0x16 0x16 0x17 0x17 0x18 0x18 0x19 0x19 0x1a 0x1a 0x1b 0x1b 0x1c 0x1c 0x1d 0x1d 0x1e 0x1e 0x1f 0x1f 0x20 0x20 0x21 0x21 0x22 0x22 0x23 0x23 0x24 0x24 0x25 0x25 0x26 0x26 0x27 0x27 0x28 0x28 0x29 0x29 0x2a 0x2a 0x2b 0x2b 0x2c 0x2c 0x2d 0x2d 0x2e 0x2e 0x2f 0x2f 0x30 0x30 0x31 0x31 0x32 0x32 0x33 0x33 0x34 0x34 0x35 0x35 0x36 0x36 0x37 0x37 0x38 0x38 0x39 0x39 0x3a 0x3a 0x3b 0x3b 0x3c 0x3c 0x3d 0x3d 0x3e 0x3e 0x3f 0x3f 0x40 0x40 0x41 0x41 0x42 0x42 0x43 0x43 0x44 0x44 0x45 0x45 0x4b 0x4b 0x4c 0x4c 0x4d 0x4d 0x4e 0x4e 0x4f 0x4f 0x50 0x50 0x51 0x51 0x52 0x52 0x53 0x53 0x54 0x54 0x55 0x55 0x56 0x56 0x57 0x57 0x58 0x58 0x59 0x59 0x5a 0x5a 0x5b 0x5b 0x5c 0x5c 0x5d 0x5d 0x5e 0x5e 0x5f 0x5f 0x60 0x60 0x61 0x61 0x62 0x62 0x63 0x63 0x64 0x64 0x65 0x65 0x66 0x66 0x67 0x67 0x68 0x68 0x69 0x69 0x6a 0x6a 0x6b 0x6b 0x6c 0x6c 0x6d 0x6d 0x6e 0x6e 0x6f 0x6f 0x70 0x70 0x71 0x71 0x72 0x72 0x73 0x73 0x74 0x74 0x75 0x75 0x76 0x76 0x77 0x77 0x78 0x78 0x79 0x79 0x7a 0x7a 0x83 0x83 0x84 0x84 0x85 0x85 0x86 0x86 0x87 0x87 0x88 0x88 0xd0 0x92 0xd1 0x93 0xc3 0x99 0xc2 0x98 0xc5 0x9b 0xc4 0x9a 0xc7 0x9d 0xc6 0x9c 0xc9 0x9f 0xc8 0x9e 0xcc 0x8d 0xd2 0x94 0xd3 0x95 0xcf 0x91 0xcd 0x8e 0xca 0x8b 0xcb 0x8c 0xce 0x8f>;
+	mediatek,builtin_entry = <0x0c>;
+	mediatek,builtin_mapping = <0x98 0x01 0x96 0x9a 0x02 0x96 0x0b 0x02 0x90 0x17 0x02 0x90 0x2d 0x06 0x90 0x2a 0x01 0x90 0x00 0x04 0x90 0x74 0x04 0x90 0x06 0x03 0x90 0x4e 0x02 0x90 0x98 0x02 0x98 0x9a 0x01 0x98>;
+
+	/* Stock-boot-dtb.dts 2079-2087 (consumed by eccci/port_rpc.c:get_dtsi_eint_node) */
+	MD1_SIM1_HOT_PLUG_EINT@0 {
+		compatible = "mediatek,MD1_SIM1_HOT_PLUG_EINT-eint";
+		interrupts = <0x00 0x08>;
+		debounce = <0x00 0x186a0>;
+		dedicated = <0x00 0x00>;
+		src_pin = <0x00 0x01>;
+		sockettype = <0x00 0x00>;
+		status = "okay";
+	};
+};
+
+/* Phantom headset — /sys/class/switch/h2w/state = 1 with nothing
+ * plugged, so AudioPolicy routed media to WIRED_HEADSET (0x4) at index 5
+ * instead of the speaker ("quiet speaker"). Our accdet node had only
+ * compatible; the driver never registered the headset EINT and the h2w
+ * switch stayed asserted. Stock DTB accdet@ (stock-boot-dtb.dts 473-490):
+ * eintc interrupt <0x00 0x08> (GPIO0, mode 0 -> EINT0 identity via the
+ * k34 mapping table), debounce/levels/thresholds verbatim; pinctrl states
+ * default (empty) + state_eint_as_int (GPIO0 input, stock accdetdefault/
+ * accdeteint@0 phandles 0x2b/0x2c).
+ */
+&accdet {
+	interrupt-parent = <&eintc>;
+	interrupts = <0x00 0x08>;
+	debounce = <0x00 0x3e800>;
+	accdet-mic-vol = <0x07>;
+	headset-mode-setting = <0x500 0x500 0x01 0x1f0 0x500 0x400 0x20>;
+	accdet-plugout-debounce = <0x20>;
+	accdet-mic-mode = <0x01>;
+	headset-eint-level-pol = <0x08>;
+	headset-three-key-threshold = <0x00 0x5a 0xaa 0x190>;
+	headset-three-key-threshold-CDD = <0x00 0x79 0xc0 0x258>;
+	headset-four-key-threshold = <0x00 0x3a 0x79 0xc0 0x190>;
+	pinctrl-names = "default", "state_eint_as_int";
+	pinctrl-0 = <&accdet_pins_default>;
+	pinctrl-1 = <&accdet_pins_eint>;
+	status = "okay";
+};
+/*
+ * Stock-boot-dtb.dts 4899-4904 - the front notification / breathing
+ * LED is isink1 of the RT5081 and is called "mx-led" there.
+ * device/meizu/pro7s/lights/Lights.cpp looks for /sys/class/leds/mx-led, but
+ * rt5081.dtsi:92 named isink1 "rt5081_pmu_led1" (and isink3
+ * "button-backlight", a LED this board does not populate), so the Lights HAL
+ * fell back to a dark button backlight.  rt5081.dtsi belongs to another
+ * change set, so override only the rgbled child node here; the RT5081 MFD
+ * looks it up by name (rt5081_pmu_i2c.c: of_find_node_by_name(NULL,
+ * "rt5081_pmu_dts") -> mfd_add_devices) and rt5081_pmu_rgbled.c takes the
+ * led classdev names from rt,led_name.
+ */
+&{/rt5081_pmu_dts/rgbled} {
+	rt,led_name = "mx-led", "rt5081_pmu_led2",
+		      "rt5081_pmu_led3", "rt5081_pmu_led4";
+	rt,led_default_trigger = "cc_mode", "cc_mode", "cc_mode", "none";
+};
+
+/*
+ * Stock-boot-dtb.dts 4411-4416.  mt6757.dtsi only declares the empty
+ * rt5081_pmu_eint label; the board wires the RT5081 IRQ to GPIO4/EINT4
+ * (edge, no debounce).  The node itself is inert (no compatible), it
+ * documents the pin and keeps a future rt5081 EINT user from picking a
+ * different number.
+ */
+&rt5081_pmu_eint {
+	interrupt-parent = <&eintc>;
+	interrupts = <4 2>;
+	debounce = <4 0>;
+	status = "okay";
+};
+
+/*
+ * NOTE: the other two stock board nodes needed by the RT5081/USB-PD path
+ * are already present with the stock values in mt6757.dtsi and are not
+ * duplicated here:
+ *   chr_stat      (mt6757.dtsi:3778, compatible "mediatek, chr_stat-eint")
+ *   rt-pd-manager (mt6757.dtsi:3782, rt,pd_vconn_gpio = <&pio 42 0>,
+ *                  rt,pd_vconn_gpio_x = <42>  == stock-boot-dtb.dts 4342-4346)
+ */

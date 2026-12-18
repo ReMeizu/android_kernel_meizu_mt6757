@@ -75,7 +75,13 @@ hps_ctxt_t hps_ctxt = {
 	.stats_dump_enabled = 0,
 
 	.is_ppm_init = 1,
-	.heavy_task_enabled = 0,
+	/*
+	 * Follow the scheduler's heavy task hint as well as the raw load: with
+	 * CONFIG_MTK_SCHED_RQAVG_US the per cluster heavy task count is real
+	 * input, and MTK's own power_mode 2/3 already run with this enabled.
+	 * Writable through /proc/hps/heavy_task_enabled.
+	 */
+	.heavy_task_enabled = 1,
 	/* core */
 	.lock = __MUTEX_INITIALIZER(hps_ctxt.lock),	/* Synchronizes accesses to loads statistics */
 	.break_lock = __MUTEX_INITIALIZER(hps_ctxt.break_lock),	/* Synchronizes accesses to control break of hps */

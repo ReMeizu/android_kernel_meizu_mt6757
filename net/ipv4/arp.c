@@ -223,11 +223,16 @@ static bool arp_key_eq(const struct neighbour *neigh, const void *pkey)
 
 static int arp_constructor(struct neighbour *neigh)
 {
-	__be32 addr = *(__be32 *)neigh->primary_key;
+	__be32 addr;
 	struct net_device *dev = neigh->dev;
 	struct in_device *in_dev;
 	struct neigh_parms *parms;
+	u32 inaddr_any = INADDR_ANY;
 
+	if (dev->flags & (IFF_LOOPBACK | IFF_POINTOPOINT))
+		memcpy(neigh->primary_key, &inaddr_any, arp_tbl.key_len);
+
+	addr = *(__be32 *)neigh->primary_key;
 	rcu_read_lock();
 	in_dev = __in_dev_get_rcu(dev);
 	if (!in_dev) {
@@ -432,7 +437,7 @@ static int arp_filter(__be32 sip, __be32 tip, struct net_device *dev)
 	/*unsigned long now; */
 	struct net *net = dev_net(dev);
 
-	rt = ip_route_output(net, sip, tip, 0, 0);
+	rt = ip_route_output(net, sip, tip, 0, l3mdev_master_ifindex_rcu(dev));
 	if (IS_ERR(rt))
 		return 1;
 	if (rt->dst.dev != dev) {
@@ -629,6 +634,80 @@ static int arp_xmit_finish(struct net *net, struct sock *sk, struct sk_buff *skb
 	return dev_queue_xmit(skb);
 }
 
+static inline bool arp_check_log(const struct sk_buff *skb,
+				 struct ethhdr *eth, struct arphdr *arp,
+				 char *tip, char *dev_name)
+{
+	struct ether_arp_hdr {
+		/* Lifted from the comments in uapi/linux/if_arp.h. */
+		unsigned char		ar_sha[ETH_ALEN];
+		unsigned char		ar_sip[4];
+		unsigned char		ar_tha[ETH_ALEN];
+		unsigned char		ar_tip[4];
+	} __packed * arp_ether;
+	const struct net_device *dev = skb->dev;
+
+	if (skb_headlen(skb) < sizeof(*eth) + sizeof(*arp) + sizeof(*arp_ether))
+		return false;
+
+	if (!dev || !arp_hdr(skb))
+		return false;
+
+	arp_ether = (struct ether_arp_hdr *)(arp_hdr(skb) + 1);
+	memcpy(arp, arp_hdr(skb), sizeof(*arp));
+	if (arp->ar_hrd != htons(ARPHRD_ETHER) ||
+	    arp->ar_op != htons(ARPOP_REQUEST))
+		return false;
+
+	memcpy(eth, skb->data, sizeof(*eth));
+	if (ether_addr_equal(eth->h_dest, dev->broadcast))
+		return false;
+
+	memcpy(tip, arp_ether->ar_tip, 4);
+	memcpy(dev_name, dev->name, IFNAMSIZ);
+
+	return true;
+}
+
+static inline void arp_log(const struct ethhdr *eth,
+			   const struct arphdr *arp, const char *tip,
+			   const char *dev_name, int err)
+{
+	const char *msg, *type;
+
+	switch (htons(arp->ar_op)) {
+	case ARPOP_REQUEST:
+		type = "request";
+		break;
+	case ARPOP_REPLY:
+		type = "reply";
+		break;
+	default:
+		type = "???";
+		break;
+	}
+	msg = err ? "failed to send" : "sent";
+	pr_info("%s: %s ARP %s for %pI4 %pM %s err=%d\n",
+		__func__, msg, type, tip, eth->h_dest, dev_name, err);
+}
+
+static int arp_xmit_finish_log(struct net *net, struct sock *sk,
+			       struct sk_buff *skb)
+{
+	char dev_name[IFNAMSIZ];
+	struct ethhdr eth;
+	struct arphdr arp;
+	char tip[4];
+
+	bool log = arp_check_log(skb, &eth, &arp, tip, dev_name);
+	int err = arp_xmit_finish(net, sk, skb);
+
+	if (log)
+		arp_log(&eth, &arp, tip, dev_name, err);
+
+	return err;
+}
+
 /*
  *	Send an arp packet.
  */
@@ -637,7 +716,7 @@ void arp_xmit(struct sk_buff *skb)
 	/* Send it off, maybe filter it using firewalling first.  */
 	NF_HOOK(NFPROTO_ARP, NF_ARP_OUT,
 		dev_net(skb->dev), NULL, skb, NULL, skb->dev,
-		arp_xmit_finish);
+		arp_xmit_finish_log);
 }
 EXPORT_SYMBOL(arp_xmit);
 
@@ -653,6 +732,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 	unsigned char *arp_ptr;
 	struct rtable *rt;
 	unsigned char *sha;
+	unsigned char *tha = NULL;
 	__be32 sip, tip;
 	u16 dev_type = dev->type;
 	int addr_type;
@@ -724,6 +804,7 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 		break;
 #endif
 	default:
+		tha = arp_ptr;
 		arp_ptr += dev->addr_len;
 	}
 	memcpy(&tip, arp_ptr, 4);
@@ -834,8 +915,18 @@ static int arp_process(struct net *net, struct sock *sk, struct sk_buff *skb)
 		   It is possible, that this option should be enabled for some
 		   devices (strip is candidate)
 		 */
-		is_garp = arp->ar_op == htons(ARPOP_REQUEST) && tip == sip &&
-			  addr_type == RTN_UNICAST;
+		is_garp = tip == sip && addr_type == RTN_UNICAST;
+
+		/* Unsolicited ARP _replies_ also require target hwaddr to be
+		 * the same as source.
+		 */
+		if (is_garp && arp->ar_op == htons(ARPOP_REPLY))
+			is_garp =
+				/* IPv4 over IEEE 1394 doesn't provide target
+				 * hardware address field in its ARP payload.
+				 */
+				tha &&
+				!memcmp(tha, sha, dev->addr_len);
 
 		if (!n &&
 		    ((arp->ar_op == htons(ARPOP_REPLY)  &&
@@ -1250,7 +1341,7 @@ void __init arp_init(void)
 /*
  *	ax25 -> ASCII conversion
  */
-static char *ax2asc2(ax25_address *a, char *buf)
+static void ax2asc2(ax25_address *a, char *buf)
 {
 	char c, *s;
 	int n;
@@ -1272,10 +1363,10 @@ static char *ax2asc2(ax25_address *a, char *buf)
 	*s++ = n + '0';
 	*s++ = '\0';
 
-	if (*buf == '\0' || *buf == '-')
-		return "*";
-
-	return buf;
+	if (*buf == '\0' || *buf == '-') {
+		buf[0] = '*';
+		buf[1] = '\0';
+	}
 }
 #endif /* CONFIG_AX25 */
 
@@ -1309,7 +1400,7 @@ static void arp_format_neigh_entry(struct seq_file *seq,
 	}
 #endif
 	sprintf(tbuf, "%pI4", n->primary_key);
-	seq_printf(seq, "%-16s 0x%-10x0x%-10x%s     *        %s\n",
+	seq_printf(seq, "%-16s 0x%-10x0x%-10x%-17s     *        %s\n",
 		   tbuf, hatype, arp_state_to_flags(n), hbuffer, dev->name);
 	read_unlock(&n->lock);
 }

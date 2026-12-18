@@ -50,6 +50,7 @@
  *****************************************************************************/
 
 #include <linux/dma-mapping.h>
+#include <linux/io.h>
 #include "mtk-auddrv-common.h"
 #include "mtk-soc-pcm-common.h"
 #include "mtk-auddrv-def.h"
@@ -79,6 +80,10 @@ static int mtk_afe_I2S0dl1_probe(struct snd_soc_platform *platform);
 
 static int mI2S0dl1_hdoutput_control;
 static bool mPrepareDone;
+static bool mStereoSplit;
+
+/* serializes mStereoSplit / mPrepareDone against the PCM .prepare/.close */
+static DEFINE_MUTEX(mI2S0dl1_state_mutex);
 
 static const void *irq_user_id;
 static uint32 irq1_cnt;
@@ -86,9 +91,15 @@ static uint32 irq1_cnt;
 static struct device *mDev;
 
 const char * const I2S0dl1_HD_output[] = {"Off", "On"};
+const char * const I2S0dl1_Stereo_Split[] = {"Off", "On"};
 
 static const struct soc_enum Audio_I2S0dl1_Enum[] = {
 	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(I2S0dl1_HD_output), I2S0dl1_HD_output),
+};
+
+static const struct soc_enum Audio_I2S0dl1_Stereo_Split_Enum[] = {
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(I2S0dl1_Stereo_Split),
+			    I2S0dl1_Stereo_Split),
 };
 
 
@@ -115,6 +126,168 @@ static int Audio_I2S0dl1_hdoutput_Set(struct snd_kcontrol *kcontrol,
 		pr_err("return HDMI enabled\n");
 		return 0;
 	}
+
+	return 0;
+}
+
+/*
+ * Program the AFE interconnect matrix of the I2S0/DL1 playback path.
+ *
+ * MEM_DL1 is a stereo DMA: I05 carries channel 0 (L), I06 carries channel 1
+ * (R). The stock matrix copies both channels to every output (I2S3 -> TFA9891
+ * on O00/O01, MT6355 DAC on O03/O04, second DAC instance on O28/O29).
+ *
+ * (live crossbar A/B, k42-v3 + r9, 2026-12-09, 1 kHz tone at volume 15):
+ *   stock, O00=I05 O01=I06 ..          rms -28.9 dBFS, 1 kHz -32.1 dBFS
+ *   T3,    O00=I05 O01=I05 ..          rms -23.7 dBFS, 1 kHz -26.8 dBFS
+ *   T2/T6, I06 into O00 and/or O01     rms -40.6/-41.8 dBFS, no 1 kHz
+ * i.e. I06 reaches O00/O01 about 42..48 dB down and contributes nothing, so
+ * the *only* audible content is I05 at half scale: the TFA9891 averages its
+ * two I2S slots (container CHS12 = 3 -> (slot0 + slot1) / 2), and averaging a
+ * dead channel into a live one costs 6 dB of level *and* 6 dB of SNR, which is
+ * exactly the "quieter than stock, faint hiss on quiet tracks" report.
+ *
+ * Therefore the loudspeaker is fed from the one channel that is full scale and
+ * carries the signal, in both I2S3 slots: (I05 + I05) / 2 = I05 at unity, the
+ * T3 configuration measured 5.4 dB louder than stock with no artefacts.
+ * I05/I06 stay on O03/O04 and O28/O29, where the two slots are separate sinks
+ * (stereo DAC / earpiece) and must not be shorted together.
+ *
+ * With the stereo split enabled, channel 0 is the receiver ("ear") signal and
+ * channel 1 is the loudspeaker signal, so I05 feeds the MT6355 DAC only and
+ * I06 feeds I2S3 only. That mapping is what the switch promises; it is only
+ * usable once the I06 level defect is resolved (see Audio_I2S0dl1_* notes).
+ *
+ * Caller must hold the audio clocks on.
+ */
+static void dl1_disconnect_links(void)
+{
+	uint32 in[2] = { Soc_Aud_InterConnectionInput_I05,
+			 Soc_Aud_InterConnectionInput_I06 };
+	uint32 out[6] = { Soc_Aud_InterConnectionOutput_O00,
+			  Soc_Aud_InterConnectionOutput_O01,
+			  Soc_Aud_InterConnectionOutput_O03,
+			  Soc_Aud_InterConnectionOutput_O04,
+			  Soc_Aud_InterConnectionOutput_O28,
+			  Soc_Aud_InterConnectionOutput_O29 };
+	unsigned int i, j;
+
+	/* drop every link the stock and the split matrix may have created */
+	for (i = 0; i < ARRAY_SIZE(in); i++)
+		for (j = 0; j < ARRAY_SIZE(out); j++)
+			SetConnection(Soc_Aud_InterCon_DisConnect, in[i], out[j]);
+}
+
+static void apply_i2s0dl1_connections(bool connect)
+{
+	if (!connect) {
+		dl1_disconnect_links();
+		return;
+	}
+
+	if (mStereoSplit) {
+		/*
+		 * Channel 0 is the receiver signal and channel 1 is the
+		 * loudspeaker signal. Start from a clean matrix and feed
+		 * MT6355 (O03/O04) from I05 only, I2S3 (O00/O01) from I06
+		 * only. O03 and O04 get the same sample so the result does
+		 * not depend on whether MT6355 mixes or takes only the left
+		 * channel.
+		 */
+		dl1_disconnect_links();
+
+		SetConnection(Soc_Aud_InterCon_Connection,
+			      Soc_Aud_InterConnectionInput_I05,
+			      Soc_Aud_InterConnectionOutput_O03);
+		SetConnection(Soc_Aud_InterCon_Connection,
+			      Soc_Aud_InterConnectionInput_I05,
+			      Soc_Aud_InterConnectionOutput_O04);
+		SetConnection(Soc_Aud_InterCon_Connection,
+			      Soc_Aud_InterConnectionInput_I06,
+			      Soc_Aud_InterConnectionOutput_O00);
+		SetConnection(Soc_Aud_InterCon_Connection,
+			      Soc_Aud_InterConnectionInput_I06,
+			      Soc_Aud_InterConnectionOutput_O01);
+		return;
+	}
+
+	/*
+	 * Default matrix: the stock stereo pair I05 -> O00, I06 -> O01.
+	 * This is correct again now that the root cause of the dead I06 is
+	 * fixed: MT6757 Audio SRAM resets to 24-bit compact mode
+	 * (AFE_DAC_CON2 bit 2 = 0), which drops byte 3 [31:24] of every
+	 * 32-bit word — the high byte of channel 1 — so I06 reached the
+	 * crossbar at "R & 0xFF", i.e. ~42..48 dB down (proven live by
+	 * DL1DIAG on k43-v1: mon0 == sram_word == 0x006e0000 for a frame
+	 * whose true R was 0xAB6E). With AFE_DAC_CON2 bit 2 = 1 the SRAM
+	 * keeps full 32-bit words and I06 is a full-scale channel, so the
+	 * TFA9891 hardware average (I05 + I06) / 2 is the correct mono mix
+	 * with no dead-channel penalty.
+	 * dl1_disconnect_links() runs first so switching
+	 * Audio_Stereo_Split_Switch off cleanly drops the split-mode
+	 * I06->O00 / I05->O04 links instead of OR-ing matrices together.
+	 */
+	dl1_disconnect_links();
+
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I05,
+		      Soc_Aud_InterConnectionOutput_O00);
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I06,
+		      Soc_Aud_InterConnectionOutput_O01);
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I05,
+		      Soc_Aud_InterConnectionOutput_O03);
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I06,
+		      Soc_Aud_InterConnectionOutput_O04);
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I05,
+		      Soc_Aud_InterConnectionOutput_O28);
+	SetConnection(Soc_Aud_InterCon_Connection,
+		      Soc_Aud_InterConnectionInput_I06,
+		      Soc_Aud_InterConnectionOutput_O29);
+}
+
+static int Audio_Stereo_Split_Get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	mutex_lock(&mI2S0dl1_state_mutex);
+	ucontrol->value.integer.value[0] = mStereoSplit;
+	mutex_unlock(&mI2S0dl1_state_mutex);
+	return 0;
+}
+
+static int Audio_Stereo_Split_Set(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	bool enable;
+
+	if (ucontrol->value.enumerated.item[0] >=
+	    ARRAY_SIZE(I2S0dl1_Stereo_Split)) {
+		pr_warn("%s: invalid value %u\n", __func__,
+			ucontrol->value.enumerated.item[0]);
+		return -EINVAL;
+	}
+
+	enable = ucontrol->value.enumerated.item[0] ? true : false;
+
+	mutex_lock(&mI2S0dl1_state_mutex);
+	if (mStereoSplit == enable) {
+		mutex_unlock(&mI2S0dl1_state_mutex);
+		return 0;
+	}
+	mStereoSplit = enable;
+	pr_warn("%s: stereo split %s, mPrepareDone = %d\n", __func__,
+		enable ? "On" : "Off", mPrepareDone);
+
+	if (mPrepareDone == true) {
+		/* re-apply the matrix on a running stream */
+		AudDrv_Clk_On();
+		apply_i2s0dl1_connections(true);
+		AudDrv_Clk_Off();
+	}
+	mutex_unlock(&mI2S0dl1_state_mutex);
 
 	return 0;
 }
@@ -157,6 +330,9 @@ static int Audio_Irqcnt1_Set(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 static const struct snd_kcontrol_new Audio_snd_I2S0dl1_controls[] = {
 	SOC_ENUM_EXT("Audio_I2S0dl1_hd_Switch", Audio_I2S0dl1_Enum[0],
 		Audio_I2S0dl1_hdoutput_Get, Audio_I2S0dl1_hdoutput_Set),
+	SOC_ENUM_EXT("Audio_Stereo_Split_Switch",
+		Audio_I2S0dl1_Stereo_Split_Enum[0], Audio_Stereo_Split_Get,
+		Audio_Stereo_Split_Set),
 	SOC_SINGLE_EXT("Audio IRQ1 CNT", SND_SOC_NOPM, 0, IRQ_MAX_RATE, 0,
 		       Audio_Irqcnt1_Get, Audio_Irqcnt1_Set),
 };
@@ -180,11 +356,61 @@ static struct snd_pcm_hardware mtk_I2S0dl1_hardware = {
 };
 
 
+/*
+ * Print the DL1 memory-interface state around the I06 (right channel) defect.
+ *
+ * (measured on k42-v3 + r9, right-only 1 kHz file, both through the
+ * Android player and through tinyplay): AFE_MEMIF_MON0 reads {channel1,
+ * channel0} of the fetched pair and shows channel 1 about 42..48 dB below
+ * channel 0, while AFE_MEMIF_PBUF_SIZE's DL1 fetch-format field reads 0
+ * (16 bit), AFE_DAC_CON1 bit 21 reads 0 (stereo) and AFE_DL1_BASE/END point at
+ * the internal SRAM block the copy writes to. Everything the driver owns is
+ * therefore correct, and the open question is whether the *buffer* already
+ * holds the attenuated channel 1 (writer side) or whether the loss happens
+ * inside the AFE after the fetch.
+ *
+ * The word AFE_DL1_CUR points at is read back through the very same ioremap
+ * the copy writes through, so a single playback settles it:
+ *   sram_word == mon0  -> the buffer is fine, the AFE attenuates channel 1
+ *   sram_word != mon0  -> the buffer itself holds the attenuated channel 1
+ *
+ * Read-only. Caller must hold the audio clocks on.
+ */
+static void mtk_pcm_I2S0dl1_report_dl1(void)
+{
+	AFE_BLOCK_T *blk = &pI2S0dl1MemControl->rBlock;
+	uint32 cur, off, pbuf, dac1, msb, word = 0;
+
+	if (!blk->pucVirtBufAddr || blk->u4BufferSize <= 0)
+		return;
+
+	cur = Afe_Get_Reg(AFE_DL1_CUR);
+	off = (cur - blk->pucPhysBufAddr) & ~0x3U;
+	if (off + 4 <= blk->u4BufferSize)
+		word = readl((void __iomem *)(blk->pucVirtBufAddr + off));
+
+	pbuf = Afe_Get_Reg(AFE_MEMIF_PBUF_SIZE);
+	dac1 = Afe_Get_Reg(AFE_DAC_CON1);
+	msb = Afe_Get_Reg(AFE_MEMIF_MSB);
+
+	pr_debug("DL1DIAG base=0x%x cur=0x%x off=%u size=%d\n",
+		blk->pucPhysBufAddr, cur, off, blk->u4BufferSize);
+	pr_debug("DL1DIAG dl1_fetch_fmt=%u dl1_mono=%u dl1_hi_addr=%u pbuf=0x%x dac1=0x%x dac2=0x%x\n",
+		(pbuf >> 16) & 0x3, (dac1 >> 21) & 0x1, msb & 0x1, pbuf, dac1,
+		Afe_Get_Reg(AFE_DAC_CON2));
+	pr_debug("DL1DIAG mon0=0x%08x mon1=0x%08x sram_word=0x%08x\n",
+		Afe_Get_Reg(AFE_MEMIF_MON0), Afe_Get_Reg(AFE_MEMIF_MON1), word);
+}
+
 static int mtk_pcm_I2S0dl1_stop(struct snd_pcm_substream *substream)
 {
 	/* AFE_BLOCK_T *Afe_Block = &(pI2S0dl1MemControl->rBlock); */
 
 	pr_warn("%s\n", __func__);
+
+	AudDrv_Clk_On();
+	mtk_pcm_I2S0dl1_report_dl1();
+	AudDrv_Clk_Off();
 
 	irq_user_id = NULL;
 	irq_remove_user(substream, Soc_Aud_IRQ_MCU_MODE_IRQ1_MCU_MODE);
@@ -294,14 +520,10 @@ static int mtk_pcm_I2S0dl1_close(struct snd_pcm_substream *substream)
 		ext_sync_signal_unlock();
 	}
 
+	mutex_lock(&mI2S0dl1_state_mutex);
 	if (mPrepareDone == true) {
 		/* here start digital part */
-		SetIntfConnection(Soc_Aud_InterCon_DisConnect, Soc_Aud_AFE_IO_Block_MEM_DL1,
-				  Soc_Aud_AFE_IO_Block_I2S3);
-		SetIntfConnection(Soc_Aud_InterCon_DisConnect, Soc_Aud_AFE_IO_Block_MEM_DL1,
-				  Soc_Aud_AFE_IO_Block_I2S1_DAC);
-		SetIntfConnection(Soc_Aud_InterCon_DisConnect, Soc_Aud_AFE_IO_Block_MEM_DL1,
-				  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+		apply_i2s0dl1_connections(false);
 		/* stop DAC output */
 		SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_DAC, false);
 		if (GetI2SDacEnable() == false)
@@ -332,6 +554,7 @@ static int mtk_pcm_I2S0dl1_close(struct snd_pcm_substream *substream)
 		}
 		mPrepareDone = false;
 	}
+	mutex_unlock(&mI2S0dl1_state_mutex);
 
 	irq1_cnt = 0;	/* reset irq1_cnt */
 
@@ -355,6 +578,7 @@ static int mtk_pcm_I2S0dl1_prepare(struct snd_pcm_substream *substream)
 			       SNDRV_PCM_FORMAT_S32_LE, SNDRV_PCM_FORMAT_U32_LE,
 			       substream->runtime->rate);
 
+	mutex_lock(&mI2S0dl1_state_mutex);
 	if (mPrepareDone == false) {
 		SetMemifSubStream(Soc_Aud_Digital_Block_MEM_DL1, substream);
 
@@ -379,6 +603,15 @@ static int mtk_pcm_I2S0dl1_prepare(struct snd_pcm_substream *substream)
 				  Soc_Aud_AFE_IO_Block_I2S1_DAC);
 		SetIntfConnection(Soc_Aud_InterCon_Connection, Soc_Aud_AFE_IO_Block_MEM_DL1,
 				  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+
+		/*
+		 * Rewrite the DL1 channel-to-output links. This used to run only
+		 * for the stereo split, which left the loudspeaker on the stock
+		 * I05/I06 pair, i.e. averaging a channel that is ~42 dB down into
+		 * a full scale one: -6 dB of level and -6 dB of SNR on the only
+		 * speaker of this handset.
+		 */
+		apply_i2s0dl1_connections(true);
 
 		/* TODO: KC: use Set2ndI2SOut() to set i2s3 */
 		/* I2S out Setting */
@@ -427,6 +660,7 @@ static int mtk_pcm_I2S0dl1_prepare(struct snd_pcm_substream *substream)
 		EnableAfe(true);
 		mPrepareDone = true;
 	}
+	mutex_unlock(&mI2S0dl1_state_mutex);
 	return 0;
 }
 

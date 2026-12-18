@@ -44,18 +44,37 @@
 
 /*
  * CONFIG - runtime
+ *
+ * The HPS task polls every HPS_TIMER_INTERVAL_MS (40 ms). One up step needs
+ * up_times consecutive polls in which the summed per-cpu load is above
+ * up_threshold percent of the online cores, so with 95/3 the first extra core
+ * of a burst only appeared after three near-saturated little core polls.
+ * That is the latency behind a cold app start and the first frames of a
+ * scroll on this big.LITTLE part.
+ *
+ * up_threshold 80 / up_times 1: first extra core after a single 40 ms poll at
+ *   80% average load of the online cores.
+ * down_threshold 60 / down_times 3: a core is dropped only after 120 ms of a
+ *   really idle cluster (the threshold is compared against cores - 1, so 60%
+ *   of 8 cores is about 52% average), which stops the big cluster from
+ *   flapping in the middle of a scroll and leaves idle exit at 120 ms.
+ * rush_boost_threshold 85: a thread storm can raise several cores in one
+ *   poll instead of one core per poll.
+ *
+ * All of them stay writable through /proc/hps/<knob>; a non-zero power_mode
+ * still overrides them from hps_ctxt_reset_stas_nolock().
  */
-#define DEF_CPU_UP_THRESHOLD		(95)
-#define DEF_CPU_UP_TIMES		(3)
-#define DEF_CPU_DOWN_THRESHOLD		(85)
-#define DEF_CPU_DOWN_TIMES		(1)
+#define DEF_CPU_UP_THRESHOLD		(80)
+#define DEF_CPU_UP_TIMES		(1)
+#define DEF_CPU_DOWN_THRESHOLD		(60)
+#define DEF_CPU_DOWN_TIMES		(3)
 #define DEF_TLP_TIMES			(1)
 
 #define EN_CPU_INPUT_BOOST		(1)
 #define DEF_CPU_INPUT_BOOST_CPU_NUM	(2)
 
 #define EN_CPU_RUSH_BOOST		(1)
-#define DEF_CPU_RUSH_BOOST_THRESHOLD	(98)
+#define DEF_CPU_RUSH_BOOST_THRESHOLD	(85)
 #define DEF_CPU_RUSH_BOOST_TIMES	(1)
 
 #define EN_HPS_LOG			(1)

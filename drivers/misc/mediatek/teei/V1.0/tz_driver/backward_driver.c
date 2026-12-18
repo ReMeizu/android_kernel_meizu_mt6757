@@ -72,7 +72,7 @@ void secondary_invoke_fastcall(void *info)
 	unsigned long smc_type = 2;
 	n_invoke_t_fast_call(&smc_type, 0, 0);
 
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -199,7 +199,7 @@ int __reetime_handle(struct service_handler *handler)
 
 	set_ack_vdrv_cmd(handler->sysno);
 	n_ack_t_invoke_drv(&smc_type, 0, 0);
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}
@@ -289,7 +289,7 @@ int __vfs_handle(struct service_handler *handler) /*! invoke handler */
 	set_ack_vdrv_cmd(handler->sysno);
 	n_ack_t_invoke_drv(&smc_type, 0, 0);
 
-	while (smc_type == 1) {
+	while (smc_type == 0x54) {
 		udelay(IRQ_DELAY);
 		nt_sched_t(&smc_type);
 	}

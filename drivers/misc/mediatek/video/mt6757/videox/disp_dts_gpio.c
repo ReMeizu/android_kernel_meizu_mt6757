@@ -29,8 +29,17 @@ static const char *this_state_name[DTS_GPIO_STATE_MAX] = {
 	"lcd_bias_enn0_gpio",
 	"lcd_bias_enn1_gpio",
 	"lcd_tp_rst_out0_gpio",
-	"lcd_tp_rst_out1_gpio"
+	"lcd_tp_rst_out1_gpio",
 	/* [liliwen end] */
+	"mode_te1_te",
+	"lcm1_rst_out0_gpio",
+	"lcm1_rst_out1_gpio",
+	"lcd_vci2v8_on_gpio",
+	"lcd_vci2v8_off_gpio",
+	"lcd_vio1v8_on_gpio",
+	"lcd_vio1v8_off_gpio",
+	"lcd_dvdd1v8_on_gpio",
+	"lcd_dvdd1v8_off_gpio"
 };
 
 /* pinctrl implementation */

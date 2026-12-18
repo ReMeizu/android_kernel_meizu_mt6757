@@ -40,6 +40,8 @@
 #include "ddp_ovl.h"
 #include "ddp_reg.h"
 #include "lcm_drv.h"
+#include "disp_lcm.h"
+#include "ddp_dsi.h"
 
 #include "extd_platform.h"
 #include "extd_log.h"
@@ -100,6 +102,14 @@ struct ext_disp_path_context {
 
 LCM_PARAMS extd_lcm_params;
 
+/* Rear AMOLED sub panel. extd_plcm is NULL for the HDMI/EPD users of this
+ * file, which keeps every code path below byte-identical for them.
+ */
+static struct disp_lcm_handle *extd_plcm;
+static unsigned int extd_backlight_level;
+static unsigned int cpu_fence_idx[EXTD_OVERLAY_CNT];
+static unsigned char cpu_fence_armed[EXTD_OVERLAY_CNT];
+
 atomic_t g_extd_trigger_ticket = ATOMIC_INIT(1);
 atomic_t g_extd_release_ticket = ATOMIC_INIT(1);
 
@@ -130,7 +140,7 @@ enum EXT_DISP_PATH_MODE ext_disp_path_get_mode(unsigned int session)
 
 void ext_disp_path_set_mode(enum EXT_DISP_PATH_MODE mode, unsigned int session)
 {
-	ext_disp_mode = EXTD_DIRECT_LINK_MODE; /*mode;*/
+	ext_disp_mode = mode;
 	init_roi = (mode == EXTD_DIRECT_LINK_MODE ? 1 : 0);
 }
 
@@ -154,9 +164,46 @@ static void _ext_disp_vsync_unlock(unsigned int session)
 	mutex_unlock(&(pgc->vsync_lock));
 }
 
+/*
+ * The sub path in ddp_path.c ends in DISP_MODULE_DPI, which is the parallel
+ * output block (0x14024000) plus ddp_dpi's *stub* LCM utils. For a DSI type
+ * LCM (the rear AMOLED sits on DSI1) the tail module has to be the DSI
+ * controller instead: ddp_set_dst_module() rewrites the last entry of the
+ * scenario list in place, so asking for DSI1 here is enough to get
+ * OVL1 -> ... -> RDMA1 -> DSI1 and real DCS/backlight/ESD plumbing.
+ */
 static enum DISP_MODULE_ENUM _get_dst_module_by_lcm(disp_path_handle pHandle)
 {
+	if (extd_lcm_params.type == LCM_TYPE_DSI) {
+		if (extd_lcm_params.lcm_if == LCM_INTERFACE_DSI1
+		    || extd_lcm_params.lcm_cmd_if == LCM_INTERFACE_DSI1)
+			return DISP_MODULE_DSI1;
+
+		return DISP_MODULE_DSI0;
+	}
+
 	return DISP_MODULE_DPI;
+}
+
+/*
+ * LCM_PARAMS keeps width/height in the *common* part of the struct; .dpi is a
+ * separate sub-struct that stays zero for a DSI panel. Using .dpi.width for
+ * the destination size programmed 0x0 for the rear AMOLED.
+ */
+static unsigned int _ext_disp_dst_w(void)
+{
+	if (extd_lcm_params.type == LCM_TYPE_DPI)
+		return extd_lcm_params.dpi.width;
+
+	return extd_lcm_params.width;
+}
+
+static unsigned int _ext_disp_dst_h(void)
+{
+	if (extd_lcm_params.type == LCM_TYPE_DPI)
+		return extd_lcm_params.dpi.height;
+
+	return extd_lcm_params.height;
 }
 
 /***************************************************************
@@ -341,7 +388,7 @@ static int _build_path_direct_link(void)
 		return -1;
 	}
 
-	dst_module = DISP_MODULE_DPI;
+	dst_module = _get_dst_module_by_lcm(pgc->dpmgr_handle);
 	dpmgr_path_set_dst_module(pgc->dpmgr_handle, dst_module);
 	/* EXT_DISP_LOG("dpmgr set dst module FINISHED(%s)\n", ddp_get_module_name(dst_module)); */
 	sPort.ePortID = M4U_PORT_DISP_OVL1;
@@ -710,6 +757,9 @@ static int _ext_disp_trigger(int blocking, void *callback, unsigned int userdata
 	if (_should_wait_path_idle())
 		dpmgr_wait_event_timeout(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE, HZ / 2);
 
+	if (extd_plcm && !ext_disp_is_video_mode() && !ext_disp_cmdq_enabled())
+		disp_lcm_update(extd_plcm, 0, 0, _ext_disp_dst_w(), _ext_disp_dst_h(), 0);
+
 	if (_should_start_path()) {
 		reg_flush = true;
 		dpmgr_path_start(pgc->dpmgr_handle, ext_disp_cmdq_enabled());
@@ -720,6 +770,19 @@ static int _ext_disp_trigger(int blocking, void *callback, unsigned int userdata
 	if (_should_trigger_path()) {
 		/* trigger_loop_handle is used only for build trigger loop*/
 		dpmgr_path_trigger(pgc->dpmgr_handle, NULL, ext_disp_cmdq_enabled());
+	}
+
+	if (!ext_disp_cmdq_enabled() && DISP_SESSION_DEV(pgc->session) == 3) {
+		unsigned int i;
+
+		dpmgr_wait_event_timeout(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE, HZ / 10);
+		for (i = 0; i < EXTD_OVERLAY_CNT; i++) {
+			if (cpu_fence_armed[i]) {
+				mtkfb_release_fence(pgc->session, i, cpu_fence_idx[i]);
+				cpu_fence_armed[i] = 0;
+			}
+		}
+		atomic_set(&g_extd_release_ticket, userdata);
 	}
 
 	if (_should_set_cmdq_dirty())
@@ -739,7 +802,8 @@ static int _ext_disp_trigger(int blocking, void *callback, unsigned int userdata
 	if (disp_helper_get_option(DISP_OPT_SHADOW_REGISTER) &&
 			disp_helper_get_option(DISP_OPT_SHADOW_MODE) == 0) {
 		/* next frame started here */
-		dpmgr_path_mutex_get(pgc->dpmgr_handle, pgc->cmdq_handle_config);
+		dpmgr_path_mutex_get(pgc->dpmgr_handle,
+				     ext_disp_cmdq_enabled() ? pgc->cmdq_handle_config : NULL);
 	} else {
 		if (_should_insert_wait_frame_done_token())
 			_cmdq_insert_wait_frame_done_token(0);
@@ -758,6 +822,9 @@ static int _ext_disp_trigger_EPD(int blocking, void *callback, unsigned int user
 
 	if (_should_wait_path_idle())
 		dpmgr_wait_event_timeout(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE, HZ / 2);
+
+	if (extd_plcm && !ext_disp_is_video_mode() && !ext_disp_cmdq_enabled())
+		disp_lcm_update(extd_plcm, 0, 0, _ext_disp_dst_w(), _ext_disp_dst_h(), 0);
 
 	if (_should_start_path()) {
 		dpmgr_path_start(pgc->dpmgr_handle, ext_disp_cmdq_enabled());
@@ -891,6 +958,15 @@ int ext_disp_init(char *lcm_name, unsigned int session)
 	else
 		EXT_DISP_LOG("ext_disp display mode is WRONG\n");
 
+	if (extd_plcm && !ext_disp_is_video_mode()) {
+		/*
+		 * DSI1 rear AMOLED runs in CMD mode via CPU direct trigger so it
+		 * never collides with primary display's CMDQ_SYNC_TOKEN_STREAM_EOF
+		 * or triggers CMDQ SW timeouts.
+		 */
+		ext_disp_use_cmdq = CMDQ_DISABLE;
+	}
+
 	if (ext_disp_use_cmdq == CMDQ_ENABLE) {
 		if (DISP_SESSION_DEV(session) != DEV_EINK + 1) {
 			_cmdq_build_trigger_loop();
@@ -918,8 +994,8 @@ int ext_disp_init(char *lcm_name, unsigned int session)
 		memset((void *)data_config, 0, sizeof(struct disp_ddp_path_config));
 		memcpy(&(data_config->dispif_config), &extd_lcm_params, sizeof(LCM_PARAMS));
 
-		data_config->dst_w = extd_lcm_params.dpi.width;
-		data_config->dst_h = extd_lcm_params.dpi.height;
+		data_config->dst_w = _ext_disp_dst_w();
+		data_config->dst_h = _ext_disp_dst_h();
 		if (extd_lcm_params.dpi.dsc_enable == 1)
 			data_config->dst_w = extd_lcm_params.dpi.width * 3;
 		data_config->dst_dirty = 1;
@@ -954,6 +1030,8 @@ int ext_disp_init(char *lcm_name, unsigned int session)
 
 	atomic_set(&g_extd_trigger_ticket, 1);
 	atomic_set(&g_extd_release_ticket, 0);
+	memset(cpu_fence_armed, 0, sizeof(cpu_fence_armed));
+	memset(cpu_fence_idx, 0, sizeof(cpu_fence_idx));
 
 	mutex_init(&(pgc->vsync_lock));
 	pgc->state = EXTD_INIT;
@@ -1019,6 +1097,13 @@ int ext_disp_wait_for_vsync(void *config, unsigned int session)
 		return -1;
 	}
 	_ext_disp_path_unlock();
+
+	if (DISP_SESSION_DEV(session) == 3 && !ext_disp_is_video_mode()) {
+		usleep_range(16000, 16700);
+		c->vsync_ts = ktime_to_ns(ktime_get());
+		c->vsync_cnt++;
+		return 0;
+	}
 
 	_ext_disp_vsync_lock(session);
 	ret = dpmgr_wait_event_timeout(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC, 60);
@@ -1220,7 +1305,9 @@ int ext_disp_trigger(int blocking, void *callback, unsigned int userdata, unsign
 	_ext_disp_path_lock();
 
 	if (_should_trigger_interface()) {
-		if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL && DISP_SESSION_DEV(session) == DEV_MHL + 1)
+		if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL &&
+		    (DISP_SESSION_DEV(session) == DEV_MHL + 1 ||
+		     DISP_SESSION_DEV(session) == 3))
 			_ext_disp_trigger(blocking, callback, atomic_read(&g_extd_trigger_ticket));
 		else if (DISP_SESSION_TYPE(session) == DISP_SESSION_EXTERNAL
 			&& DISP_SESSION_DEV(session) == DEV_EINK + 1)
@@ -1356,8 +1443,8 @@ int ext_disp_frame_cfg_input(struct disp_frame_cfg_t *cfg)
 
 	/* all dirty should be cleared in dpmgr_path_get_last_config() */
 	data_config = dpmgr_path_get_last_config(pgc->dpmgr_handle);
-	data_config->dst_w = extd_lcm_params.dpi.width;
-	data_config->dst_h = extd_lcm_params.dpi.height;
+	data_config->dst_w = _ext_disp_dst_w();
+	data_config->dst_h = _ext_disp_dst_h();
 	if (extd_lcm_params.dpi.dsc_enable == 1)
 		data_config->dst_w = extd_lcm_params.dpi.width * 3;
 
@@ -1387,7 +1474,9 @@ int ext_disp_frame_cfg_input(struct disp_frame_cfg_t *cfg)
 		gset_arg.dst_mod_type = dpmgr_path_get_dst_module_type(pgc->dpmgr_handle);
 		gset_arg.is_decouple_mode = 1;
 
-		dpmgr_path_ioctl(pgc->dpmgr_handle, pgc->cmdq_handle_config, DDP_OVL_GOLDEN_SETTING, &gset_arg);
+		dpmgr_path_ioctl(pgc->dpmgr_handle,
+				 ext_disp_cmdq_enabled() ? pgc->cmdq_handle_config : NULL,
+				 DDP_OVL_GOLDEN_SETTING, &gset_arg);
 	} else {
 		struct OVL_CONFIG_STRUCT ovl_config;
 
@@ -1414,42 +1503,57 @@ int ext_disp_frame_cfg_input(struct disp_frame_cfg_t *cfg)
 	/* pgc->need_trigger_overlay = 1; */
 	init_roi = 0;
 
-	for (i = 0; i < cfg->input_layer_num; i++) {
-		cmdqBackupReadSlot(pgc->ext_cur_config_fence, i, &ext_last_fence);
-		ext_cur_fence = cfg->input_cfg[i].next_buff_idx;
+	if (ext_disp_cmdq_enabled()) {
+		for (i = 0; i < cfg->input_layer_num; i++) {
+			cmdqBackupReadSlot(pgc->ext_cur_config_fence, i, &ext_last_fence);
+			ext_cur_fence = cfg->input_cfg[i].next_buff_idx;
 
-		if (ext_cur_fence != -1 && ext_cur_fence > ext_last_fence) {
-			cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_cur_config_fence,
-				i, ext_cur_fence);
+			if (ext_cur_fence != -1 && ext_cur_fence > ext_last_fence) {
+				cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_cur_config_fence,
+					i, ext_cur_fence);
+			}
+			/* for dim_layer/disable_layer/no_fence_layer, just release all fences configured */
+			/* for other layers, release current_fence-1 */
+			if (cfg->input_cfg[i].buffer_source == DISP_BUFFER_ALPHA
+				|| cfg->input_cfg[i].layer_enable == 0 || ext_cur_fence == -1)
+				ext_sub = 0;
+			else
+				ext_sub = 1;
+
+			cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_subtractor_when_free,
+				i, ext_sub);
 		}
-		/* for dim_layer/disable_layer/no_fence_layer, just release all fences configured */
-		/* for other layers, release current_fence-1 */
-		if (cfg->input_cfg[i].buffer_source == DISP_BUFFER_ALPHA
-			|| cfg->input_cfg[i].layer_enable == 0 || ext_cur_fence == -1)
-			ext_sub = 0;
-		else
-			ext_sub = 1;
 
-		cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_subtractor_when_free,
-			i, ext_sub);
-	}
-
-	cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_input_config_info,
-			0, (input_source << 8) | (cfg->input_cfg[0].layer_type));
+		cmdqRecBackupUpdateSlot(pgc->cmdq_handle_config, pgc->ext_input_config_info,
+				0, (input_source << 8) | (cfg->input_cfg[0].layer_type));
 
 #ifdef EXTD_DEBUG_SUPPORT
-	if (_should_config_ovl_input()) {
-		cmdqRecBackupRegisterToSlot(pgc->cmdq_handle_config,
-						pgc->ext_ovl_rdma_status_info,
-						0, disp_addr_convert(DDP_REG_BASE_DISP_OVL1 +
-						DISP_REG_OVL_STA));
-	} else {
-		cmdqRecBackupRegisterToSlot(pgc->cmdq_handle_config,
-						pgc->ext_ovl_rdma_status_info,
-						0, disp_addr_convert(DISP_REG_RDMA_GLOBAL_CON +
-						DISP_RDMA_INDEX_OFFSET));
-	}
+		if (_should_config_ovl_input()) {
+			cmdqRecBackupRegisterToSlot(pgc->cmdq_handle_config,
+							pgc->ext_ovl_rdma_status_info,
+							0, disp_addr_convert(DDP_REG_BASE_DISP_OVL1 +
+							DISP_REG_OVL_STA));
+		} else {
+			cmdqRecBackupRegisterToSlot(pgc->cmdq_handle_config,
+							pgc->ext_ovl_rdma_status_info,
+							0, disp_addr_convert(DISP_REG_RDMA_GLOBAL_CON +
+							DISP_RDMA_INDEX_OFFSET));
+		}
 #endif
+	} else if (DISP_SESSION_DEV(session) == 3) {
+		for (i = 0; i < cfg->input_layer_num; i++) {
+			unsigned int lid = cfg->input_cfg[i].layer_id;
+			unsigned int fidx = cfg->input_cfg[i].next_buff_idx;
+
+			if (lid < EXTD_OVERLAY_CNT &&
+			    cfg->input_cfg[i].layer_enable &&
+			    cfg->input_cfg[i].buffer_source != DISP_BUFFER_ALPHA &&
+			    fidx != (unsigned int)-1) {
+				cpu_fence_idx[lid] = fidx;
+				cpu_fence_armed[lid] = 1;
+			}
+		}
+	}
 
 	_ext_disp_path_unlock();
 
@@ -1499,12 +1603,12 @@ int ext_disp_is_sleepd(void)
 
 int ext_disp_get_width(void)
 {
-	return 0;
+	return _ext_disp_dst_w();
 }
 
 int ext_disp_get_height(void)
 {
-	return 0;
+	return _ext_disp_dst_h();
 }
 
 unsigned int ext_disp_get_sess_id(void)
@@ -1515,7 +1619,14 @@ unsigned int ext_disp_get_sess_id(void)
 
 int ext_disp_is_video_mode(void)
 {
-	/* TODO: we should store the video/cmd mode in runtime, because ROME will support cmd/vdo dynamic switch */
+	/* The rear AMOLED LCM is CMD mode; without this the ext path would run
+	 * the mutex-EOF video logic and the CMDQ trigger loop would wait for a
+	 * stream EOF that a command mode panel never raises. Only defer to the
+	 * LCM when a sub panel was actually probed, so HDMI/EPD are unchanged.
+	 */
+	if (extd_plcm)
+		return disp_lcm_is_video_mode(extd_plcm);
+
 	return true;
 }
 
@@ -1694,4 +1805,165 @@ int ext_disp_is_dim_layer(unsigned long mva)
 	ret = is_dim_layer(mva);
 
 	return ret;
+}
+
+/********************** rear AMOLED sub panel (Meizu PRO 7) *****************/
+
+/* ddp_dsi.c defines this but ddp_dsi.h does not declare it: it is normally
+ * reached through ddp_modules_driver[].set_lcm_utils, which only exists once a
+ * path has been created. The panel needs its DCS plumbing before that.
+ */
+extern int ddp_dsi_set_lcm_utils(enum DISP_MODULE_ENUM module,
+				 LCM_DRIVER *lcm_drv);
+
+/*
+ * LK already powered the panel and is scanning the boot logo out of it, so the
+ * LCM init table must not be replayed here: probe with is_lcm_inited = 1 and
+ * only hand the params to the ext path. Whoever wants to re-init (e.g. after a
+ * full DSI1 power cycle) can call disp_lcm_init(plcm, 1) itself.
+ */
+struct disp_lcm_handle *ext_disp_lcm_probe(char *lcm_name)
+{
+	struct disp_lcm_handle *plcm;
+	LCM_PARAMS *params;
+	LCM_DRIVER *drv;
+
+	if (extd_plcm)
+		return extd_plcm;
+
+	if (!lcm_name)
+		lcm_name = SUBDISP_LCM_NAME;
+
+	plcm = disp_lcm_probe(lcm_name, LCM_INTERFACE_DSI1, 1);
+	if (!plcm) {
+		EXT_DISP_ERR("sub panel LCM %s not found\n", lcm_name);
+		return NULL;
+	}
+
+	params = disp_lcm_get_params(plcm);
+	if (!params) {
+		EXT_DISP_ERR("sub panel LCM %s has no params\n", lcm_name);
+		return NULL;
+	}
+
+	/* dpmgr_set_lcm_utils() would install ddp_dpi's stubs here; the panel's
+	 * DCS traffic (init table, 0x51 brightness, ESD reads) has to leave
+	 * through DSI1, so bind the LCM's util funcs to that module directly.
+	 */
+	drv = plcm->drv;
+	if (!drv || !drv->set_util_funcs) {
+		EXT_DISP_ERR("sub panel LCM has no util funcs\n");
+		return NULL;
+	}
+
+	/* dpmgr_set_lcm_utils() would install ddp_dpi's stubs here; the panel's
+	 * DCS traffic (init table, 0x51 brightness, ESD reads) has to leave
+	 * through DSI1, so bind the LCM's util funcs to that module directly.
+	 * Without this every push_table() would call a NULL function pointer.
+	 */
+	if (ddp_dsi_set_lcm_utils(DISP_MODULE_DSI1, drv)) {
+		EXT_DISP_ERR("cannot bind %s to DSI1\n", drv->name);
+		return NULL;
+	}
+
+	ext_disp_set_lcm_param(params);
+	extd_plcm = plcm;
+
+	EXT_DISP_LOG("sub panel %s probed: %ux%u, %s mode, if %d\n",
+		     drv ? drv->name : lcm_name, params->width, params->height,
+		     disp_lcm_is_video_mode(plcm) ? "video" : "command",
+		     params->lcm_if);
+
+	return plcm;
+}
+
+/*
+ * Reached from /sys/class/leds/sub-backlight/brightness (leds/mtk_leds_drv.c
+ * binds this symbol weakly). The rm67162 takes brightness as DCS 0x51, so this
+ * never touches the PWM block: use the LCM's cached-parameter CPU path, which
+ * is what makes it work in recovery where no cmdq trigger loop exists yet.
+ */
+int external_display_setbacklight(unsigned int level)
+{
+	LCM_DRIVER *drv;
+	int ret = 0;
+
+	if (level > 255)
+		level = 255;
+
+	if (!extd_plcm && !ext_disp_lcm_probe(SUBDISP_LCM_NAME))
+		return -ENODEV;
+
+	drv = extd_plcm->drv;
+	extd_backlight_level = level;
+
+	if (drv->set_backlight)
+		drv->set_backlight(level);
+	else
+		ret = disp_lcm_set_backlight(extd_plcm, NULL, level);
+
+	EXT_DISP_LOG("sub panel backlight %u (ret=%d)\n", level, ret);
+
+	return ret;
+}
+
+unsigned int ext_disp_get_backlight(void)
+{
+	return extd_backlight_level;
+}
+
+/*
+ * Rear AMOLED control channel for /sys/class/meizu/sub_lcm (bound weakly by
+ * video/mt6757/videox/primary_display.c). cmd/arg are the LCM_SUB_IOCTL_*
+ * numbers of rm67162_hvga_vdo_m1791_lcm_drv.ioctl().
+ *
+ * Unlike external_display_setbacklight() above - which is deliberately lock
+ * free so that it also works in recovery - this takes the external display
+ * lock: the caller may arrive from any process context while the ext path is
+ * being configured, suspended or torn down, and a DCS packet interleaved with
+ * the DSI1 trigger loop is exactly what must not happen.
+ *
+ * Refused (rather than queued) when the path is down: extd_plcm_probe() +
+ * disp_lcm_init() are driven by /dev/subdisp_fb, and DSI1 is unpowered
+ * whenever the ext path is DEINIT/SUSPEND.
+ */
+int ext_disp_sub_lcm_ioctl(unsigned int cmd, unsigned int arg)
+{
+	LCM_DRIVER *drv;
+	int ret;
+
+	_ext_disp_path_lock();
+
+	if (pgc->state == EXTD_DEINIT || pgc->state == EXTD_SUSPEND) {
+		_ext_disp_path_unlock();
+		return -ENODEV;
+	}
+
+	if (!extd_plcm) {
+		_ext_disp_path_unlock();
+		return -ENODEV;
+	}
+
+	drv = extd_plcm->drv;
+	if (!drv || !drv->ioctl) {
+		_ext_disp_path_unlock();
+		return -ENODEV;
+	}
+
+	ret = drv->ioctl((LCM_DRV_IOCTL_CMD)cmd, arg);
+
+	_ext_disp_path_unlock();
+
+	EXT_DISP_LOG("sub panel ioctl 0x%x(%u) = %d\n", cmd, arg, ret);
+
+	return ret;
+}
+
+/* Pick physical (0) or MVA (1) addressing before ext_disp_init(). */
+void ext_disp_set_m4u_mode(int use_m4u)
+{
+	_ext_disp_path_lock();
+	ext_disp_use_m4u = use_m4u ? 1 : 0;
+	_ext_disp_path_unlock();
+	EXT_DISP_LOG("ext disp m4u mode %d\n", ext_disp_use_m4u);
 }

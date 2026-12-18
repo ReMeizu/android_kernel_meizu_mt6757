@@ -215,8 +215,11 @@ static struct sel_s sel_in_map[DDP_SEL_IN_NUM] = {
 	/* DSI_SEL */
 	{DISP_MODULE_DSI0, {DISP_MODULE_UFOE, DISP_MODULE_SPLIT0, DISP_MODULE_RDMA0,
 		DISP_MODULE_DSC, DISP_MODULE_RDMA1, -1}, 0, 0},
+	/* Stock-boot-Image sel_in_map[DSI1] @ 0xffffffc00127e2e0 =
+	 * {SPLIT0(0), RDMA0(1), DSC(2), UFOE(3), RDMA1(4)} — donor had UFOE/RDMA1 swapped!
+	 */
 	{DISP_MODULE_DSI1, {DISP_MODULE_SPLIT0, DISP_MODULE_RDMA0, DISP_MODULE_DSC,
-		DISP_MODULE_RDMA1, DISP_MODULE_UFOE, -1}, 0, 0},
+		DISP_MODULE_UFOE, DISP_MODULE_RDMA1, -1}, 0, 0},
 	{DISP_MODULE_DSIDUAL, {DISP_MODULE_UFOE, DISP_MODULE_SPLIT0, -1}, 0, 0},
 	{DISP_MODULE_DSIDUAL, {DISP_MODULE_SPLIT0, -1}, 0, 0},
 
@@ -439,6 +442,8 @@ char *ddp_get_mutex_sof_name(unsigned int regval)
 		return "single";
 	else if (regval == SOF_VAL_MUTEX0_SOF_FROM_DSI0)
 		return "dsi0";
+	else if (regval == SOF_VAL_MUTEX0_SOF_FROM_DSI1)
+		return "dsi1";
 	else if (regval == SOF_VAL_MUTEX0_SOF_FROM_DPI)
 		return "dpi";
 
@@ -767,6 +772,8 @@ static int ddp_get_mutex_src(enum DISP_MODULE_ENUM dest_module, enum DDP_MODE dd
 
 	if (dest_module == DISP_MODULE_DSI0 || dest_module == DISP_MODULE_DSIDUAL) {
 		src_from_dst_module = SOF_VAL_MUTEX0_SOF_FROM_DSI0;
+	} else if (dest_module == DISP_MODULE_DSI1) {
+		src_from_dst_module = SOF_VAL_MUTEX0_SOF_FROM_DSI1;
 	} else if (dest_module == DISP_MODULE_DPI) {
 		src_from_dst_module = SOF_VAL_MUTEX0_SOF_FROM_DPI;
 	} else {

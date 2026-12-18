@@ -162,6 +162,19 @@ static struct ieee80211_rate mtk_rates[] = {
 	.tx_params      = IEEE80211_HT_MCS_TX_DEFINED,      \
 }
 
+/*
+ * Keep the wiphy HT capability in sync with the HT capability element that the
+ * firmware actually puts in (Re)Association Request, built from
+ * FIELD_HT_CAP_INFO_* / HT_CAP_INFO_DEFAULT_VAL in include/mgmt/rlm.h.
+ * rlm.h advertises RX STBC 1 SS (CFG_SUPPORT_RX_STBC) and DSSS/CCK in 40 MHz,
+ * so report the same bits here instead of only the 0x7e subset.
+ */
+#if CFG_SUPPORT_RX_STBC
+#define WLAN_HT_CAP_RX_STBC   (1 << IEEE80211_HT_CAP_RX_STBC_SHIFT)	/* 1 SS */
+#else
+#define WLAN_HT_CAP_RX_STBC   0
+#endif
+
 #define WLAN_HT_CAP                                   \
 {                                                       \
 	.ht_supported   = true,                             \
@@ -169,7 +182,9 @@ static struct ieee80211_rate mtk_rates[] = {
 		    | IEEE80211_HT_CAP_SM_PS            \
 		    | IEEE80211_HT_CAP_GRN_FLD          \
 		    | IEEE80211_HT_CAP_SGI_20           \
-		    | IEEE80211_HT_CAP_SGI_40,          \
+		    | IEEE80211_HT_CAP_SGI_40           \
+		    | WLAN_HT_CAP_RX_STBC               \
+		    | IEEE80211_HT_CAP_DSSSCCK40,       \
 	.ampdu_factor   = IEEE80211_HT_MAX_AMPDU_64K,       \
 	.ampdu_density  = IEEE80211_HT_MPDU_DENSITY_NONE,   \
 	.mcs            = WLAN_MCS_INFO,                  \
@@ -1057,6 +1072,13 @@ static void createWirelessDevice(void)
 	 * bands[IEEE80211_BAND_5GHZ] will be assign to NULL
 	 */
 	prWiphy->bands[IEEE80211_BAND_5GHZ] = &mtk_band_5ghz;
+	/*
+	 * The WLAN block is a single antenna (1x1) design. The bitmap stays 0
+	 * unless it is set, which is why "iw phy" used to print the bogus
+	 * "Available Antennas: TX 0 RX 0".
+	 */
+	prWiphy->available_antennas_tx = 0x1;
+	prWiphy->available_antennas_rx = 0x1;
 	prWiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
 	prWiphy->cipher_suites = mtk_cipher_suites;
 	prWiphy->n_cipher_suites = ARRAY_SIZE(mtk_cipher_suites);

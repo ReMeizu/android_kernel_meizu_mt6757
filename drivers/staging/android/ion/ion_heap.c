@@ -40,7 +40,7 @@ void *ion_heap_map_kernel(struct ion_heap *heap,
 
 	if (!pages) {
 		IONMSG("%s vmalloc failed pages is null.\n", __func__);
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	}
 
 	if (buffer->flags & ION_FLAG_CACHED)
@@ -113,14 +113,14 @@ int ion_heap_map_user(struct ion_heap *heap, struct ion_buffer *buffer,
 
 static int ion_heap_clear_pages(struct page **pages, int num, pgprot_t pgprot)
 {
-	void *addr = vm_map_ram(pages, num, -1, pgprot);
+	void *addr = vmap(pages, num, VM_MAP, pgprot);
 
 	if (!addr) {
-		IONMSG("%s vm_map_ram failed addr is null.\n", __func__);
+		IONMSG("%s vmap failed addr is null.\n", __func__);
 		return -ENOMEM;
 	}
 	memset(addr, 0, PAGE_SIZE * num);
-	vm_unmap_ram(addr, num);
+	vunmap(addr);
 
 	return 0;
 }

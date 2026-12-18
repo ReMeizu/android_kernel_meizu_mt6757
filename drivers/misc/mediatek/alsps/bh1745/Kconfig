@@ -1,0 +1,8 @@
+
+config MTK_BH1745
+	bool "BH1745NUC for MediaTek package"
+	default n
+	help
+	  ROHM BH1745NUC ambient light sensor, used as the light sensor of
+	  Meizu PRO 7 Standard (M1792L / MT6757CD) on i2c bus 1, address 0x38.
+	  If this option is set, the BH1745 light sensor driver will be built in.

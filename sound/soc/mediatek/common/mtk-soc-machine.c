@@ -586,6 +586,13 @@ static struct snd_soc_dai_link mt_soc_extspk_dai[] = {
 		.codec_name = "RT5509_MT_0",
 		.ignore_suspend = 1,
 		.ignore_pmdown_time = true,
+#elif defined(CONFIG_SND_SOC_TFA98XX_PRO7S)
+		/* The NXP 2.10.x driver appends the i2c bus/address to
+		 * the DAI name (tfa98xx_append_i2c_address) */
+		.codec_dai_name = "tfa98xx_codec-2-34",
+		.codec_name = "tfa98xx.2-0034",
+		.ignore_suspend = 1,
+		.ignore_pmdown_time = true,
 #else
 		.codec_dai_name = "snd-soc-dummy-dai",
 		.codec_name = "snd-soc-dummy",
@@ -600,6 +607,18 @@ static struct snd_soc_dai_link mt_soc_extspk_dai[] = {
 		.codec_name = "snd-soc-dummy",
 		.ops = &mt_machine_audio_ops,
 	},
+#ifdef CONFIG_SND_SOC_CS43130
+	{
+		.name = "Headphone_PLayback",
+		.stream_name = "Headphone Playback",
+		.cpu_dai_name   = "snd-soc-dummy-dai",
+		.platform_name  = "snd-soc-dummy",
+		.codec_dai_name = "cs43130-hifi",
+		.codec_name = "cs43130.2-0030",
+		.ignore_suspend = 1,
+		.ignore_pmdown_time = true,
+	},
+#endif
 };
 
 static struct snd_soc_dai_link mt_soc_dai_component[

@@ -806,6 +806,9 @@ typedef struct {
 	void (*dsi_swap_port)(int swap);
 	void (*dsi_set_cmdq_V23)(void *cmdq, unsigned cmd, unsigned char count,
 				  unsigned char *para_list, unsigned char force_update);	/* dual */
+	/* pro7s Meizu DSI1 rear panel hooks (stock lcm_utils_dsi1) */
+	void (*set_te_pin)(void);
+	long (*set_lcd_power_seq)(unsigned int value);
 } LCM_UTIL_FUNCS;
 typedef enum {
 	LCM_DRV_IOCTL_ENABLE_CMD_MODE = 0x100,

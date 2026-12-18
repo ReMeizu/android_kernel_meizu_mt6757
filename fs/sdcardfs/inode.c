@@ -465,17 +465,39 @@ static int sdcardfs_setattr(struct dentry *dentry, struct iattr *ia)
 	struct path lower_path;
 	struct iattr lower_ia;
 	struct dentry *parent;
+	const struct cred *saved_cred = NULL;
 
 	inode = d_inode(dentry);
+
+	/*
+	 * Build the lower iattr before touching @ia: the lower filesystem still
+	 * has to run its own ownership test, it just has to run it with the
+	 * lower filesystem's credentials (see OVERRIDE_CRED() below) instead of
+	 * the caller's. Same ordering as android-4.4-p.
+	 */
+	memcpy(&lower_ia, ia, sizeof(lower_ia));
+	if (ia->ia_valid & ATTR_FILE)
+		lower_ia.ia_file = sdcardfs_lower_file(ia->ia_file);
+	lower_ia.ia_valid &= ~(ATTR_UID | ATTR_GID | ATTR_MODE);
 
 	/*
 	 * Check if user has permission to change inode.  We don't check if
 	 * this user can change the lower inode: that should happen when
 	 * calling notify_change on the lower inode.
+	 *
+	 * The i_uid/i_gid/i_mode sdcardfs presents are derived from the mount
+	 * options and packages.list, never the on-disk owner, so the ownership
+	 * test in inode_change_ok() rejects legitimate chmod/chown/utimensat/
+	 * truncate from MediaProvider or DownloadProvider with -EPERM while
+	 * root (which holds CAP_FOWNER) succeeds. Access is already decided by
+	 * generic_permission() on open(2) and the lower filesystem still runs
+	 * its own check below, so force inode_change_ok() into its size/newsize
+	 * only mode. android-4.4-p does the same with "ia->ia_valid |=
+	 * ATTR_FORCE;" before setattr_prepare().
 	 */
+	ia->ia_valid |= ATTR_FORCE;
 	err = inode_change_ok(inode, ia);
 
-	/* no vfs_XXX operations required, cred overriding will be skipped. wj*/
 	if (!err) {
 		/* check the Android group ID */
 		parent = dget_parent(dentry);
@@ -491,16 +513,18 @@ static int sdcardfs_setattr(struct dentry *dentry, struct iattr *ia)
 	if (err)
 		goto out_err;
 
+	/*
+	 * Run the lower filesystem operation with the lower filesystem's
+	 * credentials (fsuid/fsgid from the sdcardfs mount options, 1023:1023 on
+	 * Android), exactly like sdcardfs_open() does. Without this the lower
+	 * inode, owned by AID_MEDIA_RW rather than by the caller, is rejected by
+	 * its own inode_change_ok()/SELinux checks with -EPERM or -EACCES.
+	 */
+	OVERRIDE_CRED(SDCARDFS_SB(inode->i_sb), saved_cred);
+
 	sdcardfs_get_lower_path(dentry, &lower_path);
 	lower_dentry = lower_path.dentry;
 	lower_inode = sdcardfs_lower_inode(inode);
-
-	/* prepare our own lower struct iattr (with the lower file) */
-	memcpy(&lower_ia, ia, sizeof(lower_ia));
-	if (ia->ia_valid & ATTR_FILE)
-		lower_ia.ia_file = sdcardfs_lower_file(ia->ia_file);
-
-	lower_ia.ia_valid &= ~(ATTR_UID | ATTR_GID | ATTR_MODE);
 
 	/*
 	 * If shrinking, first truncate upper level to cancel writing dirty
@@ -519,6 +543,7 @@ static int sdcardfs_setattr(struct dentry *dentry, struct iattr *ia)
 			if (current->mm)
 				up_write(&current->mm->mmap_sem);
 			lockdep_on();
+			REVERT_CRED(saved_cred);
 			goto out;
 		}
 		truncate_setsize(inode, ia->ia_size);
@@ -544,6 +569,7 @@ static int sdcardfs_setattr(struct dentry *dentry, struct iattr *ia)
 	if (current->mm)
 		up_write(&current->mm->mmap_sem);
 	lockdep_on();
+	REVERT_CRED(saved_cred);
 	if (err)
 		goto out;
 

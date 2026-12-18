@@ -76,6 +76,15 @@ static int mtk_afe_i2s0_probe(struct snd_soc_platform *platform);
 int mtk_soc_always_hd;
 int extcodec_echoref_control;
 static int mi2s0_sidegen_control;
+static int mi2s0_sidegen_sr;
+/*
+ * Sample rate this control currently holds an APLL reference for, 0 when it
+ * holds none. Recording the acquisition makes the release mirror it even when
+ * Audio_always_hd_Switch is toggled in between: gating both ends on the live
+ * value of mtk_soc_always_hd leaked an APLL reference on On->Off and, on
+ * Off->On, powered APLL2 down under a running I2S3 link.
+ */
+static int mi2s0_sidegen_apll_sr;
 static int hdoutput_control;
 const char * const i2s0_SIDEGEN[] = {
 	"Off", "On8000", "On16000", "On32000", "On44100", "On48000", "On96000", "On192000"};
@@ -103,57 +112,26 @@ static int Audio_i2s0_SideGen_Set(struct snd_kcontrol *kcontrol,
 	int samplerate = 0;
 	uint32 u32AudioI2sOut = 0;
 	uint32 u32Audio2ndI2sIn = 0;
+	unsigned int new_val = ucontrol->value.enumerated.item[0];
+	int prev_val = mi2s0_sidegen_control;
+	int prev_sr = mi2s0_sidegen_sr;
 
-	AudDrv_Clk_On();
-
-	if (ucontrol->value.enumerated.item[0] > ARRAY_SIZE(i2s0_SIDEGEN)) {
-		pr_err("return -EINVAL\n");
+	/* validate before touching clocks or state (the early -EINVAL
+	 * return used to leak the outer AudDrv_Clk_On) */
+	if (new_val >= ARRAY_SIZE(i2s0_SIDEGEN)) {
+		pr_err("%s: sidegen %u out of range\n", __func__, new_val);
 		return -EINVAL;
 	}
-	mi2s0_sidegen_control = ucontrol->value.integer.value[0];
-	pr_debug("%s(), sidegen = %d, hdoutput = %d, extcodec_echoref = %d, always_hd = %d\n",
-		 __func__,
-		 mi2s0_sidegen_control,
-		 hdoutput_control,
-		 extcodec_echoref_control,
-		 mtk_soc_always_hd);
-	/*[yuwenjiao] add start for smartpa*/
-	if(mi2s0_sidegen_control)  {
-		printk("%s:... enable i2s3 gpio ...",__func__);
-		AudDrv_GPIO_SMARTPA_Select(true);
-	}
-	/*[yuwenjiao] add end*/
-	/* Set SmartPa i2s by platform. Return false if no platform implement, then use default i2s3/0.*/
-	if (get_afe_platform_ops()->set_smartpa_i2s != NULL) {
-		ret = get_afe_platform_ops()->set_smartpa_i2s(mi2s0_sidegen_control,
-							      hdoutput_control,
-							      extcodec_echoref_control,
-							      mtk_soc_always_hd);
-		goto i2s_config_done;
-	}
 
-	if (mi2s0_sidegen_control) {
-		/*AEC, phone call echo ref, speaker mode connection*/
-		switch (extcodec_echoref_control) {
-		case 1:
-			/* MD1 connection */
-			SetIntfConnection(Soc_Aud_InterCon_Connection,
-				Soc_Aud_AFE_IO_Block_MODEM_PCM_2_I_CH1, Soc_Aud_AFE_IO_Block_I2S3);
-			SetIntfConnection(Soc_Aud_InterCon_Connection,
-				Soc_Aud_AFE_IO_Block_I2S0_CH2, Soc_Aud_AFE_IO_Block_MODEM_PCM_2_O_CH4);
-			break;
-		case 2:
-			/* MD3 connection */
-			SetIntfConnection(Soc_Aud_InterCon_Connection,
-				Soc_Aud_AFE_IO_Block_MODEM_PCM_1_I_CH1, Soc_Aud_AFE_IO_Block_I2S3);
-			SetIntfConnection(Soc_Aud_InterCon_Connection,
-				Soc_Aud_AFE_IO_Block_I2S0_CH2, Soc_Aud_AFE_IO_Block_MODEM_PCM_1_O_CH4);
-			break;
-		default:
-			break;
-		}
+	/* idempotency guard (a duplicate On48000 used to leak
+	 * AudDrv_Clk_On/I2S_OUT_2/EnableAfe refcounts and clock-gate I2S3
+	 * mid-stream, corrupting the TFA9891 link until reboot; a duplicate
+	 * Off underflowed the same refcounts) */
+	if ((int)new_val == prev_val)
+		return 0;
 
-		switch (mi2s0_sidegen_control) {
+	if (new_val != 0) {
+		switch (new_val) {
 		case 1:
 			samplerate = 8000;
 			break;
@@ -177,43 +155,120 @@ static int Audio_i2s0_SideGen_Set(struct snd_kcontrol *kcontrol,
 			break;
 		default:
 			pr_err("%s, sidegen_control error, return -EINVAL\n", __func__);
-			return false;
+			return -EINVAL;
+		}
+	}
+
+	AudDrv_Clk_On();
+
+	mi2s0_sidegen_control = new_val;
+	pr_debug("%s(), sidegen = %d, hdoutput = %d, extcodec_echoref = %d, always_hd = %d\n",
+		 __func__,
+		 mi2s0_sidegen_control,
+		 hdoutput_control,
+		 extcodec_echoref_control,
+		 mtk_soc_always_hd);
+	/*[yuwenjiao] add start for smartpa*/
+	if (mi2s0_sidegen_control && prev_val == 0)  {
+		printk("%s:... enable i2s3 gpio ...",__func__);
+		AudDrv_GPIO_SMARTPA_Select(true);
+	}
+	/*[yuwenjiao] add end*/
+	/* Set SmartPa i2s by platform. Return false if no platform implement, then use default i2s3/0.*/
+	if (get_afe_platform_ops()->set_smartpa_i2s != NULL) {
+		ret = get_afe_platform_ops()->set_smartpa_i2s(mi2s0_sidegen_control,
+							      hdoutput_control,
+							      extcodec_echoref_control,
+							      mtk_soc_always_hd);
+		goto i2s_config_done;
+	}
+
+	if (mi2s0_sidegen_control) {
+		bool fresh = (prev_val == 0);
+
+		/* Hold the AFE clock for as long as SideGen stays active; the
+		 * matching AudDrv_Clk_Off() runs on the on->off teardown below. */
+		if (fresh)
+			AudDrv_Clk_On();
+
+		/*
+		 * AFE_I2S_CON3 below selects the APLL domain (LOW_JITTER_CLOCK)
+		 * whenever hdoutput_control is set, so I2S3 can only clock out
+		 * with a live APLL behind it *and* with its mux/divider
+		 * programmed for that rate. Both used to be left to other code:
+		 * EnableAfe(true) below only enables the APLL on the 0->1
+		 * transition of afe_on (so it is a no-op when another stream
+		 * already owns the AFE) and only while mtk_soc_always_hd is set,
+		 * and SetckSel()/CLK_AUDDIV_1 are only written from the DL1
+		 * prepare when Audio_I2S0dl1_hd_Switch is On. Take the reference
+		 * here, keyed to the requested rate, and program the I2S3 clock
+		 * source when the low-jitter clock is used.
+		 */
+		if (fresh || prev_sr != samplerate) {
+			if (mi2s0_sidegen_apll_sr &&
+			    mi2s0_sidegen_apll_sr != samplerate) {
+				DisableALLbySampleRate(mi2s0_sidegen_apll_sr);
+				mi2s0_sidegen_apll_sr = 0;
+			}
+			EnableALLbySampleRate(samplerate);
+			mi2s0_sidegen_apll_sr = samplerate;
+			if (hdoutput_control)
+				SetCLkMclk(Soc_Aud_I2S3, samplerate);
 		}
 
-		AudDrv_Clk_On();
-		if (!mtk_soc_always_hd)
-			EnableALLbySampleRate(samplerate);
+		if (fresh) {
+			/*AEC, phone call echo ref, speaker mode connection*/
+			switch (extcodec_echoref_control) {
+			case 1:
+				/* MD1 connection */
+				SetIntfConnection(Soc_Aud_InterCon_Connection,
+					Soc_Aud_AFE_IO_Block_MODEM_PCM_2_I_CH1, Soc_Aud_AFE_IO_Block_I2S3);
+				SetIntfConnection(Soc_Aud_InterCon_Connection,
+					Soc_Aud_AFE_IO_Block_I2S0_CH2, Soc_Aud_AFE_IO_Block_MODEM_PCM_2_O_CH4);
+				break;
+			case 2:
+				/* MD3 connection */
+				SetIntfConnection(Soc_Aud_InterCon_Connection,
+					Soc_Aud_AFE_IO_Block_MODEM_PCM_1_I_CH1, Soc_Aud_AFE_IO_Block_I2S3);
+				SetIntfConnection(Soc_Aud_InterCon_Connection,
+					Soc_Aud_AFE_IO_Block_I2S0_CH2, Soc_Aud_AFE_IO_Block_MODEM_PCM_1_O_CH4);
+				break;
+			default:
+				break;
+			}
 
-		if (extcodec_echoref_control > 0) {
-			/* I2S0 clock-gated */
-			Afe_Set_Reg(AUDIO_TOP_CON1, 0x1 << 4,  0x1 << 4);
+			if (extcodec_echoref_control > 0) {
+				/* I2S0 clock-gated */
+				Afe_Set_Reg(AUDIO_TOP_CON1, 0x1 << 4,  0x1 << 4);
 
-			/* I2S sample rate Control */
-			SetSampleRate(Soc_Aud_Digital_Block_MEM_I2S, samplerate);
+				/* I2S sample rate Control */
+				SetSampleRate(Soc_Aud_Digital_Block_MEM_I2S, samplerate);
 
-			/* I2S0 Input Control */
-			SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_IN_2, true);
-			u32Audio2ndI2sIn |= (Soc_Aud_LR_SWAP_NO_SWAP << 31);
-			u32Audio2ndI2sIn |= (hdoutput_control ? Soc_Aud_LOW_JITTER_CLOCK : Soc_Aud_NORMAL_CLOCK) << 12;
-			u32Audio2ndI2sIn |= (Soc_Aud_I2S_IN_PAD_SEL_I2S_IN_FROM_IO_MUX << 28);
-			u32Audio2ndI2sIn |= (Soc_Aud_INV_LRCK_NO_INVERSE << 5);
-			u32Audio2ndI2sIn |= (Soc_Aud_I2S_FORMAT_I2S << 3);
-			u32Audio2ndI2sIn |= (Soc_Aud_I2S_WLEN_WLEN_32BITS << 1);
-			Afe_Set_Reg(AFE_I2S_CON, u32Audio2ndI2sIn, MASK_ALL);
+				/* I2S0 Input Control */
+				SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_IN_2, true);
+				u32Audio2ndI2sIn |= (Soc_Aud_LR_SWAP_NO_SWAP << 31);
+				u32Audio2ndI2sIn |= (hdoutput_control ? Soc_Aud_LOW_JITTER_CLOCK : Soc_Aud_NORMAL_CLOCK) << 12;
+				u32Audio2ndI2sIn |= (Soc_Aud_I2S_IN_PAD_SEL_I2S_IN_FROM_IO_MUX << 28);
+				u32Audio2ndI2sIn |= (Soc_Aud_INV_LRCK_NO_INVERSE << 5);
+				u32Audio2ndI2sIn |= (Soc_Aud_I2S_FORMAT_I2S << 3);
+				u32Audio2ndI2sIn |= (Soc_Aud_I2S_WLEN_WLEN_32BITS << 1);
+				Afe_Set_Reg(AFE_I2S_CON, u32Audio2ndI2sIn, MASK_ALL);
+			}
+
+			SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_2, true);
 		}
 
 		/* I2S3 clock-gated */
 		Afe_Set_Reg(AUDIO_TOP_CON1, 0x1 << 7,  0x1 << 7);
 
 		/* I2S3 Input Control */
-		SetMemoryPathEnable(Soc_Aud_Digital_Block_I2S_OUT_2, true);
 		u32AudioI2sOut = SampleRateTransform(samplerate, Soc_Aud_Digital_Block_I2S_OUT_2) << 8;
 		u32AudioI2sOut |= Soc_Aud_I2S_FORMAT_I2S << 3;		/* us3 I2s format */
 		u32AudioI2sOut |= Soc_Aud_I2S_WLEN_WLEN_32BITS << 1;	/* 32 BITS */
 		u32AudioI2sOut |= (hdoutput_control ? Soc_Aud_LOW_JITTER_CLOCK : Soc_Aud_NORMAL_CLOCK) << 12;
 		Afe_Set_Reg(AFE_I2S_CON3, u32AudioI2sOut, AFE_MASK_ALL);	/* set I2S3 configuration */
 
-		if (extcodec_echoref_control > 0) {
+		if (fresh && extcodec_echoref_control > 0) {
 			/* Clear I2S0 clock-gated */
 			Afe_Set_Reg(AUDIO_TOP_CON1, 0 << 4,  0x1 << 4);
 			/* Enable I2S0 */
@@ -229,7 +284,8 @@ static int Audio_i2s0_SideGen_Set(struct snd_kcontrol *kcontrol,
 
 		pr_debug("%s(), Turn on. AFE_I2S_CON3=0x%x\n", __func__, Afe_Get_Reg(AFE_I2S_CON3));
 
-		EnableAfe(true);
+		if (fresh)
+			EnableAfe(true);
 	} else {
 		if (extcodec_echoref_control > 0) {
 			SetIntfConnection(Soc_Aud_InterCon_DisConnect,
@@ -263,16 +319,15 @@ static int Audio_i2s0_SideGen_Set(struct snd_kcontrol *kcontrol,
 				 Afe_Get_Reg(AFE_I2S_CON), Afe_Get_Reg(AFE_I2S_CON3));
 			EnableAfe(false);
 		}
-		if (!mtk_soc_always_hd)
-			DisableALLbySampleRate(samplerate);
+		if (mi2s0_sidegen_apll_sr) {
+			DisableALLbySampleRate(mi2s0_sidegen_apll_sr);
+			mi2s0_sidegen_apll_sr = 0;
+		}
 		AudDrv_Clk_Off();
-	}
-	/*[yuwenjiao] add start for smartpa*/
-	if(mi2s0_sidegen_control == 0 ) {
 		AudDrv_GPIO_SMARTPA_Select(false);
 		printk("%s:close ... gpio....",__func__);
 	}
-	/*[yuwenjiao] add end*/
+	mi2s0_sidegen_sr = samplerate;
 i2s_config_done:
 	AudDrv_Clk_Off();
 	return 0;
@@ -310,6 +365,9 @@ static int Audio_i2s0_hdoutput_Get(struct snd_kcontrol *kcontrol,
 static int Audio_i2s0_hdoutput_Set(struct snd_kcontrol *kcontrol,
 				   struct snd_ctl_elem_value *ucontrol)
 {
+	bool prev_hd = hdoutput_control ? true : false;
+	uint32 u32AudioI2sOut;
+
 	pr_debug("+%s()\n", __func__);
 	if (ucontrol->value.enumerated.item[0] > ARRAY_SIZE(i2s0_HD_output)) {
 		pr_err("return -EINVAL\n");
@@ -317,6 +375,36 @@ static int Audio_i2s0_hdoutput_Set(struct snd_kcontrol *kcontrol,
 	}
 
 	hdoutput_control = ucontrol->value.integer.value[0];
+
+	/*
+	 * AFE_I2S_CON3 is written from Audio_i2s0_SideGen_Set() (and from the
+	 * DL1 prepare, which skips the write while I2S_OUT_2 is already on), so
+	 * flipping this switch *after* SideGen used to be a silent no-op: the
+	 * low-jitter clock never reached I2S3 and the TFA9891 kept running on
+	 * the previous clock source. Re-apply the clock selection on a live
+	 * link, leaving rate/format untouched.
+	 */
+	if (prev_hd == (hdoutput_control ? true : false) ||
+	    !mi2s0_sidegen_control || !mi2s0_sidegen_sr)
+		return 0;
+
+	AudDrv_Clk_On();
+	if (hdoutput_control) {
+		if (!mi2s0_sidegen_apll_sr) {
+			EnableALLbySampleRate(mi2s0_sidegen_sr);
+			mi2s0_sidegen_apll_sr = mi2s0_sidegen_sr;
+		}
+		SetCLkMclk(Soc_Aud_I2S3, mi2s0_sidegen_sr);
+	}
+	u32AudioI2sOut = Afe_Get_Reg(AFE_I2S_CON3);
+	u32AudioI2sOut &= ~(Soc_Aud_LOW_JITTER_CLOCK << 12);
+	if (hdoutput_control)
+		u32AudioI2sOut |= Soc_Aud_LOW_JITTER_CLOCK << 12;
+	Afe_Set_Reg(AFE_I2S_CON3, u32AudioI2sOut, AFE_MASK_ALL);
+	pr_debug("%s(), hdoutput = %d, AFE_I2S_CON3=0x%x\n", __func__,
+		 hdoutput_control, Afe_Get_Reg(AFE_I2S_CON3));
+	AudDrv_Clk_Off();
+
 #if 0
 	if (hdoutput_control) {
 		/* set APLL clock setting */

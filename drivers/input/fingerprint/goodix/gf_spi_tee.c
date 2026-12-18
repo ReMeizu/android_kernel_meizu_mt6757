@@ -31,6 +31,7 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
+#include <linux/regulator/consumer.h>
 #endif
 
 #ifdef CONFIG_COMPAT
@@ -74,13 +75,6 @@
 #define GF_INPUT_HOME_KEY KEY_HOMEPAGE /* KEY_HOME */
 
 #define GF_INPUT_MENU_KEY  KEY_MENU
-#define GF_INPUT_BACK_KEY  KEY_BACK
-
-#define GF_INPUT_FF_KEY  KEY_POWER
-#define GF_INPUT_CAMERA_KEY  KEY_CAMERA
-
-
-#define GF_INPUT_OTHER_KEY KEY_VOLUMEDOWN  /* temporary key value for capture use */
 #endif
 #define GF_NAV_UP_KEY  KEY_UP
 #define GF_NAV_DOWN_KEY  KEY_DOWN
@@ -279,18 +273,34 @@ static int gf_get_sensor_dts_info(void)
 	return 0;
 }
 
-static void gf_hw_power_enable(u8 onoff)
+/*
+ * Stock sequence, reverse-engineered from the stock kernel gf_hw_power_enable():
+ * on  (regulator not enabled): regulator_enable, msleep(10), select reset_low,
+ *                              mdelay(5), select reset_high, mdelay(10);
+ * off (regulator enabled):     regulator_disable.
+ * See artifacts/pro7s-los20-k37/fingerprint/stock-re/.
+ */
+static void gf_hw_power_enable(struct gf_device *gf_dev, u8 onoff)
 {
-	/* TODO: LDO configure */
-	static int enable = 1;
+	if (IS_ERR_OR_NULL(gf_dev->fp_pwr))
+		return;
 
-	if (onoff && enable) {
-		/* TODO:  set power  according to actual situation  */
-		/* hwPowerOn(MT6331_POWER_LDO_VIBR, VOL_2800, "fingerprint"); */
-		enable = 0;
-	} else if (!onoff && !enable) {
-		/* hwPowerDown(MT6331_POWER_LDO_VIBR, "fingerprint"); */
-		enable = 1;
+	if (onoff) {
+		if (!regulator_is_enabled(gf_dev->fp_pwr)) {
+			if (regulator_enable(gf_dev->fp_pwr))
+				gf_debug(ERR_LOG, "%s, regulator_enable failed\n", __func__);
+			msleep(10);
+			if (!IS_ERR_OR_NULL(gf_dev->pins_reset_low))
+				pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_reset_low);
+			mdelay(5);
+			if (!IS_ERR_OR_NULL(gf_dev->pins_reset_high))
+				pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_reset_high);
+			mdelay(10);
+		}
+	} else {
+		if (regulator_is_enabled(gf_dev->fp_pwr))
+			if (regulator_disable(gf_dev->fp_pwr))
+				gf_debug(ERR_LOG, "%s, regulator_disable failed\n", __func__);
 	}
 }
 
@@ -650,6 +660,52 @@ static irqreturn_t gf_irq(int irq, void *handle)
 }
 
 
+/*
+ * Stock GF_IOC_GET_C_MODULE_INFO (_IOW('g', 18, 13) = 0x400d6712) is
+ * called by libgf_hal.so *before* GF_IOC_INIT, and the stock kernel answers
+ * it with a 13 byte C-module info block whose first byte is the vendor id
+ * ("gf_ioctl: =====vendorID = 0x a" in the stock boot log).
+ *
+ * We cannot reproduce the OTP layout, so the block is zeroed and only the
+ * vendor id is filled in: read back from the chip when REE SPI is
+ * available, otherwise the value cached from GF_IOC_CHIP_INFO. The buffer
+ * is written back with copy_to_user(); a failure (e.g. a caller that keeps
+ * the buffer read-only) is logged but never fails the ioctl, because the
+ * HAL would otherwise give up on the whole handshake.
+ */
+static int gf_get_c_module_info(struct gf_device *gf_dev, unsigned long arg,
+				unsigned int cmd)
+{
+	struct gf_ioc_c_module_info info;
+	u8 vendor_id = 0;
+	int len = _IOC_SIZE(cmd);
+
+#ifdef SUPPORT_REE_SPI
+	u8 tmp = 0x00;
+
+	if (gf_spi_read_bytes_ree(gf_dev, 0x0000, 1, &tmp) == 0)
+		vendor_id = tmp;
+#endif
+	if (!vendor_id)
+		vendor_id = g_vendor_id;
+
+	memset(&info, 0x00, sizeof(info));
+	info.vendor_id = vendor_id;
+
+	gf_debug(INFO_LOG, "%s: GF_IOC_GET_C_MODULE_INFO ======\n", __func__);
+	gf_debug(INFO_LOG, "%s: =====vendorID = 0x%x\n", __func__,
+		 info.vendor_id);
+
+	if ((len <= 0) || (len > (int)sizeof(info)))
+		len = sizeof(info);
+
+	if (copy_to_user((void __user *)arg, &info, len))
+		gf_debug(ERR_LOG, "%s: failed to copy module info to user\n",
+			 __func__);
+
+	return 0;
+}
+
 static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct gf_device *gf_dev = NULL;
@@ -790,12 +846,12 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	case GF_IOC_ENABLE_POWER:
 		gf_debug(INFO_LOG, "%s: GF_IOC_ENABLE_POWER ======\n", __func__);
-		gf_hw_power_enable(1);
+		gf_hw_power_enable(gf_dev, 1);
 		break;
 
 	case GF_IOC_DISABLE_POWER:
 		gf_debug(INFO_LOG, "%s: GF_IOC_DISABLE_POWER ======\n", __func__);
-		gf_hw_power_enable(0);
+		gf_hw_power_enable(gf_dev, 0);
 		break;
 
 	case GF_IOC_INPUT_KEY_EVENT:
@@ -805,48 +861,112 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			break;
 		}
 
-		if (GF_KEY_HOME == gf_key.key) {
-			key_event = GF_INPUT_HOME_KEY;
-		} else if (GF_KEY_POWER == gf_key.key) {
-			key_event = GF_INPUT_FF_KEY;
-		} else if (GF_KEY_CAPTURE == gf_key.key) {
-			key_event = GF_INPUT_CAMERA_KEY;
-		} else {
-			/* add special key define */
-			key_event = GF_INPUT_OTHER_KEY;
+		/*
+		 * The ids below are the ones the stock dispatcher maps to
+		 * these keycodes (the stock kernel). Note that
+		 * gf_key.key == 1 is the mBack tap and must become KEY_BACK, not
+		 * GF_KEY_HOME of the enum in the header.
+		 */
+		switch ((int)gf_key.key) {
+		case GF_KEY_ID_BACK:
+			key_event = KEY_BACK;
+			break;
+		case GF_KEY_ID_POWER:
+			key_event = KEY_POWER;
+			break;
+		case GF_KEY_ID_CAMERA:
+			key_event = KEY_CAMERA;
+			break;
+		case GF_KEY_ID_F24:
+			key_event = KEY_F24;
+			break;
+		default:
+			key_event = 0;
+			break;
 		}
+
 		gf_debug(INFO_LOG, "%s: received key event[%d], key=%d, value=%d\n",
 				__func__, key_event, gf_key.key, gf_key.value);
 
-		if ((GF_KEY_POWER == gf_key.key || GF_KEY_CAPTURE == gf_key.key) && (gf_key.value == 1)) {
+		if (!key_event)
+			break;
+
+		/* value == 1 is a full click: press, sync, release, sync. */
+		if (gf_key.value) {
 			input_report_key(gf_dev->input, key_event, 1);
 			input_sync(gf_dev->input);
+		}
+
+		if (gf_key.value != 2) {
 			input_report_key(gf_dev->input, key_event, 0);
 			input_sync(gf_dev->input);
-		} else if (GF_KEY_UP == gf_key.key) {
-			input_report_key(gf_dev->input, GF_NAV_UP_KEY, 1);
-			input_sync(gf_dev->input);
-			input_report_key(gf_dev->input, GF_NAV_UP_KEY, 0);
-			input_sync(gf_dev->input);
-		} else if (GF_KEY_DOWN == gf_key.key) {
-			input_report_key(gf_dev->input, GF_NAV_DOWN_KEY, 1);
-			input_sync(gf_dev->input);
-			input_report_key(gf_dev->input, GF_NAV_DOWN_KEY, 0);
-			input_sync(gf_dev->input);
-		} else if (GF_KEY_RIGHT == gf_key.key) {
-			input_report_key(gf_dev->input, GF_NAV_RIGHT_KEY, 1);
-			input_sync(gf_dev->input);
-			input_report_key(gf_dev->input, GF_NAV_RIGHT_KEY, 0);
-			input_sync(gf_dev->input);
-		} else if (GF_KEY_LEFT == gf_key.key) {
-			input_report_key(gf_dev->input, GF_NAV_LEFT_KEY, 1);
-			input_sync(gf_dev->input);
-			input_report_key(gf_dev->input, GF_NAV_LEFT_KEY, 0);
-			input_sync(gf_dev->input);
-		} else if ((GF_KEY_POWER != gf_key.key) && (GF_KEY_CAPTURE != gf_key.key)) {
-			input_report_key(gf_dev->input, key_event, gf_key.value);
-			input_sync(gf_dev->input);
 		}
+		break;
+
+	case GF_IOC_NAV_EVENT: {
+		u32 nav_input = 0;
+		u32 nav_key = 0;
+
+		if (copy_from_user(&nav_input, (void __user *)arg, sizeof(nav_input))) {
+			gf_debug(ERR_LOG, "%s: failed to copy nav event from user\n",
+					__func__);
+			retval = -EFAULT;
+			break;
+		}
+
+		/* Exact keycodes of the stock gf_nav_event jump table. */
+		switch (nav_input) {
+		case GF_NAV_UP:
+			nav_key = GF_NAV_UP_KEY;
+			break;
+		case GF_NAV_DOWN:
+			nav_key = GF_NAV_DOWN_KEY;
+			break;
+		case GF_NAV_LEFT:
+			nav_key = GF_NAV_LEFT_KEY;
+			break;
+		case GF_NAV_RIGHT:
+			nav_key = GF_NAV_RIGHT_KEY;
+			break;
+		case GF_NAV_CLICK:
+			nav_key = GF_NAV_CLICK_KEY;
+			break;
+		case GF_NAV_CHAT:
+			nav_key = GF_NAV_CHAT_KEY;
+			break;
+		case GF_NAV_SEARCH:
+			nav_key = GF_NAV_SEARCH_KEY;
+			break;
+		case GF_NAV_VOICE:
+			nav_key = GF_NAV_VOICE_KEY;
+			break;
+		case GF_NAV_FINGER_UP:
+		case GF_NAV_FINGER_DOWN:
+			/* Stock returns here without emitting a key */
+			gf_debug(DEBUG_LOG, "%s: nav event %u ignored\n",
+					__func__, nav_input);
+			break;
+		default:
+			gf_debug(ERR_LOG, "%s: invalid nav event %u\n",
+					__func__, nav_input);
+			break;
+		}
+
+		if (!nav_key)
+			break;
+
+		gf_debug(INFO_LOG, "%s: nav event %u -> key %u\n", __func__,
+				nav_input, nav_key);
+
+		input_report_key(gf_dev->input, nav_key, 1);
+		input_sync(gf_dev->input);
+		input_report_key(gf_dev->input, nav_key, 0);
+		input_sync(gf_dev->input);
+		break;
+	}
+
+	case GF_IOC_GET_C_MODULE_INFO:
+		retval = gf_get_c_module_info(gf_dev, arg, cmd);
 		break;
 
 	case GF_IOC_ENTER_SLEEP_MODE:
@@ -880,7 +1000,7 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		list_del(&gf_dev->device_entry);
 		unregister_chrdev_region(gf_dev->devno, 1);
 		class_destroy(gf_dev->class);
-		gf_hw_power_enable(0);
+		gf_hw_power_enable(gf_dev, 0);
 		gf_spi_clk_enable(gf_dev, 0);
 		kfree(gf_dev->spi_buffer);
 		gf_dev->spi_buffer = NULL;
@@ -942,7 +1062,18 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 #endif /* SUPPORT_REE_SPI */
 	default:
-		gf_debug(ERR_LOG, "gf doesn't support this command(%x)\n", cmd);
+		/*
+		 * A HAL built against a different header may encode the C-module
+		 * info ioctl with another direction bit or payload size; match it
+		 * on _IOC_NR so the handshake survives either spelling. Every
+		 * other unknown command keeps the stock behaviour (log, retval 0)
+		 * so that not-yet-implemented vendor ioctls do not break the HAL.
+		 */
+		if (_IOC_TYPE(cmd) == GF_IOC_MAGIC &&
+		    _IOC_NR(cmd) == _IOC_NR(GF_IOC_GET_C_MODULE_INFO))
+			retval = gf_get_c_module_info(gf_dev, arg, cmd);
+		else
+			gf_debug(ERR_LOG, "gf doesn't support this command(%x)\n", cmd);
 		break;
 	}
 
@@ -1599,8 +1730,31 @@ static int gf_probe(struct spi_device *spi)
 	gf_get_gpio_dts_info(gf_dev);
 	gf_get_sensor_dts_info();
 
+	/* Stock gf_probe does devm_regulator_get(dev, "fp_pwr") then
+	 * regulator_set_voltage(reg, 3000000, 3000000) before power enable */
+	gf_dev->fp_pwr = devm_regulator_get(&spi->dev, "fp_pwr");
+	if (IS_ERR(gf_dev->fp_pwr)) {
+		/* (k38 live): spi0 probes before i2c5/rt5081, so the first
+		 * devm_regulator_get returns -EPROBE_DEFER; swallowing it left the
+		 * sensor unpowered forever (rt5081_ldo users=0, TA err 1063), while
+		 * a manual unbind/rebind powered it (users=1) and detect passed
+		 * with vendor_id 0xa. Propagate the defer like stock probe order
+		 * implicitly did; keep the NULL fallback only for hard errors. */
+		status = PTR_ERR(gf_dev->fp_pwr);
+		gf_dev->fp_pwr = NULL;
+		if (status == -EPROBE_DEFER) {
+			gf_debug(ERR_LOG, "%s, fp_pwr regulator not ready, deferring\n", __func__);
+			kfree(gf_dev->spi_buffer);
+			gf_dev->spi_buffer = NULL;
+			goto err_buf;
+		}
+		gf_debug(ERR_LOG, "%s, failed to get fp_pwr regulator\n", __func__);
+	} else {
+		regulator_set_voltage(gf_dev->fp_pwr, 3000000, 3000000);
+	}
+
 	/*enable the power*/
-	gf_hw_power_enable(1);
+	gf_hw_power_enable(gf_dev, 1);
 	gf_bypass_flash_gpio_cfg();
 	gf_spi_clk_enable(gf_dev, 1);
 
@@ -1696,17 +1850,29 @@ static int gf_probe(struct spi_device *spi)
 	}
 
 	__set_bit(EV_KEY, gf_dev->input->evbit);
-	__set_bit(GF_INPUT_HOME_KEY, gf_dev->input->keybit);
 
-	__set_bit(GF_INPUT_MENU_KEY, gf_dev->input->keybit);
-	__set_bit(GF_INPUT_BACK_KEY, gf_dev->input->keybit);
-	__set_bit(GF_INPUT_FF_KEY, gf_dev->input->keybit);
+	/* legacy codes this driver has always advertised */
+	input_set_capability(gf_dev->input, EV_KEY, GF_INPUT_HOME_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_INPUT_MENU_KEY);
 
-	__set_bit(GF_NAV_UP_KEY, gf_dev->input->keybit);
-	__set_bit(GF_NAV_DOWN_KEY, gf_dev->input->keybit);
-	__set_bit(GF_NAV_RIGHT_KEY, gf_dev->input->keybit);
-	__set_bit(GF_NAV_LEFT_KEY, gf_dev->input->keybit);
-	__set_bit(GF_INPUT_CAMERA_KEY, gf_dev->input->keybit);
+	/* GF_IOC_INPUT_KEY_EVENT targets (the stock kernel) */
+	input_set_capability(gf_dev->input, EV_KEY, KEY_BACK);
+	input_set_capability(gf_dev->input, EV_KEY, KEY_POWER);
+	input_set_capability(gf_dev->input, EV_KEY, KEY_CAMERA);
+	input_set_capability(gf_dev->input, EV_KEY, KEY_F24);
+
+	/* GF_IOC_NAV_EVENT targets, same table 3.4; 114/115/216/217 are
+	 * private slots and must be claimed here so that fp-keys.kl can remap
+	 * them instead of them moving the volume keys.
+	 */
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_UP_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_DOWN_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_LEFT_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_RIGHT_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_CLICK_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_CHAT_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_SEARCH_KEY);
+	input_set_capability(gf_dev->input, EV_KEY, GF_NAV_VOICE_KEY);
 
 	gf_dev->input->name = GF_INPUT_NAME;
 	if (input_register_device(gf_dev->input)) {
@@ -1753,7 +1919,7 @@ err_class:
 #ifdef SUPPORT_REE_SPI
 err_fw:
 #endif
-	gf_hw_power_enable(0);
+	gf_hw_power_enable(gf_dev, 0);
 	gf_spi_clk_enable(gf_dev, 0);
 	kfree(gf_dev->spi_buffer);
 err_buf:
@@ -1809,7 +1975,7 @@ static int gf_remove(struct spi_device *spi)
 
 	unregister_chrdev_region(gf_dev->devno, 1);
 	class_destroy(gf_dev->class);
-	gf_hw_power_enable(0);
+	gf_hw_power_enable(gf_dev, 0);
 	gf_spi_clk_enable(gf_dev, 0);
 
 	spin_lock_irq(&gf_dev->spi_lock);

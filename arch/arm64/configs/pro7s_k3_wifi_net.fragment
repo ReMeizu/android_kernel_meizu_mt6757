@@ -1,0 +1,57 @@
+# K3 -- network stack fragment for Meizu PRO 7 (MT6757CD, Linux 4.4.302)
+#
+# This is a FRAGMENT, not a defconfig. pro7s_defconfig is intentionally left
+# untouched. Merge it on top of the board config:
+#
+#   O=/dev/shm/kbuild-k3
+#   cp /path/to/board.config $O/.config
+#   scripts/kconfig/merge_config.sh -m -O $O $O/.config \
+#           arch/arm64/configs/pro7s_k3_wifi_net.fragment
+#   make O=$O ARCH=arm64 olddefconfig
+#
+# NOTE: comments below deliberately avoid bare Kconfig symbol names preceded by
+# the CONFIG_ prefix, because merge_config.sh greps the fragment with "grep -w"
+# and a comment would be picked up as a second value for the same key.
+
+# ---------------------------------------------------------------------------
+# TCP congestion control
+# ---------------------------------------------------------------------------
+# The k40 build had advanced congestion control disabled, so only tcp_cubic.c
+# was compiled in and /proc/sys/net/ipv4/tcp_available_congestion_control
+# reported "cubic reno". Every algorithm below needs advanced congestion
+# control enabled to be selectable at all.
+CONFIG_TCP_CONG_ADVANCED=y
+
+# tcp_cubic.c stays available so the default can be switched back at runtime.
+CONFIG_TCP_CONG_CUBIC=y
+
+# Sender-side algorithms that already exist in this tree (net/ipv4/tcp_*.c):
+#   westwood  - bandwidth-estimation based ssthresh/cwnd after a loss episode,
+#               so radio loss does not collapse cwnd the way Reno/CUBIC does.
+#   htcp      - RTT-scaled increase, useful on long/high-BDP paths.
+#   veno      - separates random (radio) loss from congestion loss and cuts
+#               cwnd less on the former.
+#   illinois  - delay/loss based, also loss-discriminating; kept as a runtime
+#               alternative.
+CONFIG_TCP_CONG_WESTWOOD=y
+CONFIG_TCP_CONG_HTCP=y
+CONFIG_TCP_CONG_VENO=y
+CONFIG_TCP_CONG_ILLINOIS=y
+
+# Westwood+ as the system default: on a 1x1 802.11n link the loss that matters
+# is radio/airtime loss, not queue overflow.
+CONFIG_DEFAULT_WESTWOOD=y
+# CONFIG_DEFAULT_CUBIC is not set
+CONFIG_DEFAULT_TCP_CONG="westwood"
+
+# ---------------------------------------------------------------------------
+# Packet schedulers
+# ---------------------------------------------------------------------------
+# fq       - flow separation and per-flow pacing from sk->sk_pacing_rate, which
+#            this 4.4 tree already maintains (tcp_update_pacing_rate()).
+# fq_codel - the AQM used for Wi-Fi by Android: shortens the queue in the
+#            driver/mq path, which is what dominates latency on a 1x1 link.
+# Both are selectable at runtime through net.core.default_qdisc, which applies
+# to the per-queue children that sch_mq creates for wlan0.
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_FQ_CODEL=y

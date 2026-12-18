@@ -10,6 +10,8 @@
 
 #include <linux/string.h>
 #include <linux/delay.h>
+#include <linux/completion.h>
+#include <linux/atomic.h>
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/console.h>
@@ -480,7 +482,8 @@ static void suspend_finish(void)
 
 #define SYS_SYNC_TIMEOUT 2000
 
-static int sys_sync_ongoing;
+static atomic_t sys_sync_ongoing = ATOMIC_INIT(0);
+static DECLARE_COMPLETION(sys_sync_done);
 
 static void suspend_sys_sync(struct work_struct *work);
 static struct workqueue_struct *suspend_sys_sync_work_queue;
@@ -490,39 +493,37 @@ static void suspend_sys_sync(struct work_struct *work)
 {
 	pr_debug("++\n");
 	sys_sync();
-	sys_sync_ongoing = 0;
+	atomic_set(&sys_sync_ongoing, 0);
+	complete_all(&sys_sync_done);
 	pr_debug("--\n");
 }
 
 int suspend_syssync_enqueue(void)
 {
-	int timeout = 0;
+	unsigned long timeout = msecs_to_jiffies(SYS_SYNC_TIMEOUT);
 
 	if (suspend_sys_sync_work_queue == NULL) {
 		suspend_sys_sync_work_queue = create_singlethread_workqueue("fs_suspend_syssync");
-		if (suspend_sys_sync_work_queue == NULL)
+		if (suspend_sys_sync_work_queue == NULL) {
 			pr_err("fs_suspend_syssync workqueue create failed\n");
-	}
-
-	while (timeout < SYS_SYNC_TIMEOUT) {
-		if (!sys_sync_ongoing)
-			break;
-		msleep(100);
-		timeout += 100;
-	}
-
-	if (!sys_sync_ongoing) {
-		sys_sync_ongoing = 1;
-		queue_work(suspend_sys_sync_work_queue, &suspend_sys_sync_work);
-		while (timeout < SYS_SYNC_TIMEOUT) {
-			if (!sys_sync_ongoing)
-				return 0;
-			msleep(100);
-			timeout += 100;
+			return -ENOMEM;
 		}
 	}
 
-	return -EBUSY;
+	if (atomic_read(&sys_sync_ongoing)) {
+		timeout = wait_for_completion_timeout(&sys_sync_done, timeout);
+		if (!timeout || atomic_read(&sys_sync_ongoing))
+			return -EBUSY;
+	}
+
+	reinit_completion(&sys_sync_done);
+	atomic_set(&sys_sync_ongoing, 1);
+	queue_work(suspend_sys_sync_work_queue, &suspend_sys_sync_work);
+
+	if (!wait_for_completion_timeout(&sys_sync_done, timeout))
+		return -EBUSY;
+
+	return 0;
 }
 
 #endif

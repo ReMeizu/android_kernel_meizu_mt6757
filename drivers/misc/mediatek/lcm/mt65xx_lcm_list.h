@@ -276,6 +276,8 @@ extern LCM_DRIVER nt35695B_fhd_dsi_vdo_auo_rt5081_hdp_lcm_drv;
 extern LCM_DRIVER nt36672_fhdp_dsi_vdo_tianma_nt50358_lcm_drv;
 
 extern LCM_DRIVER td4310_fhd_dsi_vdo_chuangwei_malata_lcm_drv;
+extern LCM_DRIVER d53g_fhd_dsi_cmd_sec_lcm_drv;
+extern LCM_DRIVER rm67162_hvga_vdo_m1791_lcm_drv;
 #ifdef BUILD_LK
 extern void mdelay(unsigned long msec);
 #endif

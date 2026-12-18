@@ -39,6 +39,10 @@ struct rt5081_pmu_rgbled_data {
 	struct rt5081_pmu_chip *chip;
 	struct device *dev;
 	struct delayed_work dwork;
+	/* last level requested per channel: led_cdev->brightness cannot be
+	 * used for this, the led core reloads it from brightness_get()
+	 */
+	enum led_brightness brightness[RT5081_PMU_MAXLED];
 };
 
 #define RT_LED_ATTR(_name) {\
@@ -60,23 +64,23 @@ struct rt5081_pmu_rgbled_data {
 }
 
 static const uint8_t rgbled_init_data[] = {
-	0x6A, /* RT5081_PMU_REG_RGB1DIM: 0x82 [yanlin] changed from 0x60, N=10 */
-	0x71, /* RT5081_PMU_REG_RGB2DIM: 0x83 [yanlin] changed from 0x60, N=17 */
+	0x60, /* RT5081_PMU_REG_RGB1DIM: 0x82 */
+	0x60, /* RT5081_PMU_REG_RGB2DIM: 0x83 */
 	0x60, /* RT5081_PMU_REG_RGB3DIM: 0x84 */
 	0x0f, /* RT5081_PMU_REG_RGBEN: 0x85 */
-	0x38, /* RT5081_PMU_REG_RGB1ISINK: 0x86 [yanlin] changed from 0x08 */
-	0x38, /* RT5081_PMU_REG_RGB2ISINK: 0x87 [yanlin] changed from 0x08 */
-	0x38, /* RT5081_PMU_REG_RGB3ISINK: 0x88 [yanlin] changed from 0x08 */
-	0x13, /* RT5081_PMU_REG_RGB1TR: 0x89 [yanlin] changed from 0x52 */
-	0x31, /* RT5081_PMU_REG_RGB1TF: 0x8A [yanlin] changed from 0x25 */
-	0x12, /* RT5081_PMU_REG_RGB1TONTOFF: 0x8B [yanlin] changed from 0x11 */
-	0x13, /* RT5081_PMU_REG_RGB2TR: 0x8C [yanlin] changed from 0x52 */
-	0x31, /* RT5081_PMU_REG_RGB2TF: 0x8D [yanlin] changed from 0x25 */
-	0x12, /* RT5081_PMU_REG_RGB2TONTOFF: 0x8E [yanlin] changed from 0x11 */
+	0x08, /* RT5081_PMU_REG_RGB1ISINK: 0x86 */
+	0x08, /* RT5081_PMU_REG_RGB2ISINK: 0x87 */
+	0x08, /* RT5081_PMU_REG_RGB3ISINK: 0x88 */
+	0x12, /* RT5081_PMU_REG_RGB1TR: 0x89 */
+	0x21, /* RT5081_PMU_REG_RGB1TF: 0x8A */
+	0x03, /* RT5081_PMU_REG_RGB1TONTOFF: 0x8B */
+	0x52, /* RT5081_PMU_REG_RGB2TR: 0x8C */
+	0x25, /* RT5081_PMU_REG_RGB2TF: 0x8D */
+	0x11, /* RT5081_PMU_REG_RGB2TONTOFF: 0x8E */
 	0x52, /* RT5081_PMU_REG_RGB3TR: 0x8F */
 	0x25, /* RT5081_PMU_REG_RGB3TF: 0x90 */
 	0x11, /* RT5081_PMU_REG_RGB3TONTOFF: 0x91 */
-	0x60, /* RT5081_PMU_REG_RGBCHRINDDIM: 0x92 */
+	0xe0, /* RT5081_PMU_REG_RGBCHRINDDIM: 0x92 */
 	0x07, /* RT5081_PMU_REG_RGBCHRINDCTRL: 0x93 */
 	0x52, /* RT5081_PMU_REG_RGBCHRINDTR: 0x94 */
 	0x25, /* RT5081_PMU_REG_RGBCHRINDTF: 0x95 */
@@ -90,6 +94,12 @@ static inline int rt5081_pmu_led_get_index(struct led_classdev *led_cdev)
 				(struct rt5081_led_classdev *)led_cdev;
 
 	return rt_led_cdev->led_index;
+}
+
+static inline struct rt5081_pmu_rgbled_data *rt5081_pmu_led_get_data(
+	struct led_classdev *led_cdev)
+{
+	return dev_get_drvdata(led_cdev->dev->parent);
 }
 
 static inline int rt5081_pmu_led_update_bits(struct led_classdev *led_cdev,
@@ -123,9 +133,10 @@ static inline void rt5081_pmu_led_enable_dwork(struct led_classdev *led_cdev)
 static void rt5081_pmu_led_bright_set(struct led_classdev *led_cdev,
 	enum led_brightness bright)
 {
+	struct rt5081_pmu_rgbled_data *rgbled_data =
+					rt5081_pmu_led_get_data(led_cdev);
 	int led_index = rt5081_pmu_led_get_index(led_cdev);
 	uint8_t reg_addr = 0, reg_mask = 0x7, reg_shift = 0, en_mask = 0;
-	bool need_enable_timer = true;
 	int ret = 0;
 
 	switch (led_index) {
@@ -145,29 +156,30 @@ static void rt5081_pmu_led_bright_set(struct led_classdev *led_cdev,
 		reg_addr = RT5081_PMU_REG_RGBCHRINDCTRL;
 		reg_mask = 0x3;
 		en_mask = 0x10;
-		need_enable_timer = false;
 		break;
 	default:
 		dev_err(led_cdev->dev, "invalid rt led index\n");
 		return;
 	}
+	rgbled_data->brightness[led_index] = bright;
 	ret = rt5081_pmu_led_update_bits(led_cdev, reg_addr, reg_mask,
 					 (bright & reg_mask) << reg_shift);
 	if (ret < 0) {
 		dev_err(led_cdev->dev, "update brightness fail\n");
 		return;
 	}
-	if (!bright)
-		need_enable_timer = false;
-	if (need_enable_timer) {
-		rt5081_pmu_led_enable_dwork(led_cdev);
+	/* the channel enable has to follow the level in the same call, a
+	 * deferred enable would make brightness_get() report LED_OFF for the
+	 * request that just turned the led on
+	 */
+	ret = rt5081_pmu_led_update_bits(led_cdev, RT5081_PMU_REG_RGBEN,
+					 en_mask, bright ? en_mask : 0);
+	if (ret < 0) {
+		dev_err(led_cdev->dev, "update enable bit fail\n");
 		return;
 	}
-	ret = rt5081_pmu_led_update_bits(led_cdev, RT5081_PMU_REG_RGBEN,
-					 en_mask,
-					 (bright > 0) ? en_mask : ~en_mask);
-	if (ret < 0)
-		dev_err(led_cdev->dev, "update enable bit fail\n");
+	if (bright)
+		rt5081_pmu_led_enable_dwork(led_cdev);
 }
 
 static enum led_brightness rt5081_pmu_led_bright_get(
@@ -1185,14 +1197,17 @@ static void rt5081_led_enable_dwork_func(struct work_struct *work)
 	int ret = 0;
 
 	dev_dbg(rgbled_data->dev, "%s\n", __func__);
+	/* re-assert the channels that stayed on: level and enable bit were
+	 * already written by rt5081_pmu_led_bright_set()
+	 */
 	/* red */
-	if (rt5081_led_classdev[0].led_dev.brightness != 0)
+	if (rgbled_data->brightness[RT5081_PMU_LED1])
 		reg_data |= 0x80;
 	/* blue */
-	if (rt5081_led_classdev[1].led_dev.brightness != 0)
+	if (rgbled_data->brightness[RT5081_PMU_LED2])
 		reg_data |= 0x40;
 	/* green */
-	if (rt5081_led_classdev[2].led_dev.brightness != 0)
+	if (rgbled_data->brightness[RT5081_PMU_LED3])
 		reg_data |= 0x20;
 	ret =  rt5081_pmu_reg_update_bits(rgbled_data->chip,
 					  RT5081_PMU_REG_RGBEN,
@@ -1323,7 +1338,7 @@ out_led_register:
 	i = ARRAY_SIZE(rt5081_pmu_led_trigger);
 out_led_trigger:
 	while (--i >= 0)
-		led_trigger_register(&rt5081_pmu_led_trigger[i]);
+		led_trigger_unregister(&rt5081_pmu_led_trigger[i]);
 out_init_reg:
 out_init_data:
 out_pdata:
@@ -1339,7 +1354,7 @@ static int rt5081_pmu_rgbled_remove(struct platform_device *pdev)
 	for (i = 0; i < ARRAY_SIZE(rt5081_led_classdev); i++)
 		led_classdev_unregister(&rt5081_led_classdev[i].led_dev);
 	for (i = 0; i < ARRAY_SIZE(rt5081_pmu_led_trigger); i++)
-		led_trigger_register(&rt5081_pmu_led_trigger[i]);
+		led_trigger_unregister(&rt5081_pmu_led_trigger[i]);
 	dev_info(rgbled_data->dev, "%s successfully\n", __func__);
 	return 0;
 }

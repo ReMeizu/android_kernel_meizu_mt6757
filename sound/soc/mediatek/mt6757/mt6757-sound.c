@@ -964,10 +964,15 @@ bool set_chip_sine_gen_amplitude(uint32 amp_divide)
 
 bool set_chip_afe_enable(bool enable)
 {
-	if (enable)
+	if (enable) {
+		/* Keep Audio SRAM in 32-bit mode (AFE_DAC_CON2 bit 2 = 1): the
+		 * reset-default 24-bit compact mode drops byte 3 [31:24] of every
+		 * 32-bit word, which is the high byte of channel 1 / I06. */
+		Afe_Set_Reg(AFE_DAC_CON2, 0x1 << 2, 0x1 << 2);
 		Afe_Set_Reg(AFE_DAC_CON0, 0x1, 0x1);
-	else
+	} else {
 		Afe_Set_Reg(AFE_DAC_CON0, 0x0, 0x1);
+	}
 	return true;
 }
 

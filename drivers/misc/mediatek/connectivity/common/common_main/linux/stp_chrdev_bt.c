@@ -79,6 +79,8 @@ static UINT8 i_buf[BT_BUFFER_SIZE]; /* Input buffer for read */
 static UINT8 o_buf[BT_BUFFER_SIZE]; /* Output buffer for write */
 
 static struct semaphore wr_mtx, rd_mtx;
+static UINT8 h4_type_stash;
+static INT32 h4_type_stashed;
 /* Wait queue for poll and read */
 static wait_queue_head_t inq;
 static DECLARE_WAIT_QUEUE_HEAD(BT_wq);
@@ -179,6 +181,7 @@ unsigned int BT_poll(struct file *filp, poll_table *wait)
 ssize_t BT_write(struct file *filp, const char __user *buf, size_t count, loff_t *f_pos)
 {
 	INT32 retval = 0;
+	UINT32 pfx = 0;
 
 	down(&wr_mtx);
 
@@ -186,22 +189,56 @@ ssize_t BT_write(struct file *filp, const char __user *buf, size_t count, loff_t
 
 	if (rstflag) {
 		BT_ERR_FUNC("whole chip reset occurs! rstflag=%d\n", rstflag);
+		h4_type_stashed = 0;
 		retval = -EIO;
 		goto OUT;
 	}
 
 	if (count > 0) {
-		if (count > BT_BUFFER_SIZE) {
-			count = BT_BUFFER_SIZE;
-			BT_WARN_FUNC("Shorten write count from %zd to %d\n", count, BT_BUFFER_SIZE);
-		}
-
-		if (copy_from_user(o_buf, buf, count)) {
-			retval = -EFAULT;
+		/*
+		 * AOSP Bluetooth HAL / libbluetooth_mtk writes the 1-byte H4
+		 * packet indicator separately before the packet body. Merging
+		 * them keeps MT6757 STP from sending a lone 1-byte H4 frame
+		 * that stalls CONSYS BT firmware.
+		 */
+		if (count == 1 && !h4_type_stashed) {
+			if (copy_from_user(&h4_type_stash, buf, 1)) {
+				retval = -EFAULT;
+				goto OUT;
+			}
+			if (h4_type_stash == 0x01 || h4_type_stash == 0x02 ||
+			    h4_type_stash == 0x03) {
+				h4_type_stashed = 1;
+				retval = 1;
+				goto OUT;
+			}
+			o_buf[0] = h4_type_stash;
+			retval = mtk_wcn_stp_send_data(o_buf, 1, BT_TASK_INDX);
+			if (retval < 0)
+				BT_ERR_FUNC("mtk_wcn_stp_send_data fail, retval %d\n", retval);
+			else if (retval == 0) {
+				BT_ERR_FUNC("Packet length %zd, sent bytes %d, no space is available!\n",
+					    count, retval);
+				retval = -EAGAIN;
+			}
 			goto OUT;
 		}
 
-		retval = mtk_wcn_stp_send_data(o_buf, count, BT_TASK_INDX);
+		pfx = h4_type_stashed ? 1 : 0;
+		if (count > BT_BUFFER_SIZE - pfx) {
+			BT_WARN_FUNC("Shorten write count from %zd to %d\n",
+				     count, BT_BUFFER_SIZE - pfx);
+			count = BT_BUFFER_SIZE - pfx;
+		}
+
+		if (copy_from_user(&o_buf[pfx], buf, count)) {
+			retval = -EFAULT;
+			goto OUT;
+		}
+		if (pfx)
+			o_buf[0] = h4_type_stash;
+
+		retval = mtk_wcn_stp_send_data(o_buf, count + pfx, BT_TASK_INDX);
 		if (retval < 0)
 			BT_ERR_FUNC("mtk_wcn_stp_send_data fail, retval %d\n", retval);
 		else if (retval == 0) {
@@ -210,8 +247,11 @@ ssize_t BT_write(struct file *filp, const char __user *buf, size_t count, loff_t
 			 */
 			BT_ERR_FUNC("Packet length %zd, sent bytes %d, no space is available!\n", count, retval);
 			retval = -EAGAIN;
-		} else
+		} else {
+			h4_type_stashed = 0;
+			retval -= pfx;
 			BT_DBG_FUNC("Packet length %zd, sent bytes %d\n", count, retval);
+		}
 
 	} else {
 		BT_ERR_FUNC("Packet length %zd is not allowed\n", count);
@@ -388,6 +428,7 @@ static int BT_open(struct inode *inode, struct file *file)
 
 	BT_INFO_FUNC("WMT turn on BT OK!\n");
 	rstflag = 0;
+	h4_type_stashed = 0;
 
 	if (mtk_wcn_stp_is_ready()) {
 
@@ -417,6 +458,7 @@ static int BT_close(struct inode *inode, struct file *file)
 {
 	BT_INFO_FUNC("major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 	rstflag = 0;
+	h4_type_stashed = 0;
 	mtk_wcn_wmt_msgcb_unreg(WMTDRV_TYPE_BT);
 	mtk_wcn_stp_register_event_cb(BT_TASK_INDX, NULL);
 

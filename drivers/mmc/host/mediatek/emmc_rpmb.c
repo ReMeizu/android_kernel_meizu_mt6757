@@ -101,8 +101,12 @@ do {\
 } while (0)
 
 #if (defined(CONFIG_MICROTRUST_TEE_SUPPORT))
-#define RPMB_DATA_BUFF_SIZE (1024 * 24)
-#define RPMB_ONE_FRAME_SIZE (512)
+/* Stock M1792L (pro7s) Microtrust teei_daemon passes size = blk_cnt * 1024
+ * (verified from stock-boot-Image emmc_rpmb_ioctl: `lsr w2, w2, #10` and
+ * emmc_rpmb_init: kzalloc(0x8400, GFP_KERNEL)). Using 512 reads 2x blocks
+ * and shifts the RPMB HMAC out of frame 0 -> "check mac value failed !". */
+#define RPMB_DATA_BUFF_SIZE (1024 * 33)
+#define RPMB_ONE_FRAME_SIZE (1024)
 static unsigned char *rpmb_buffer;
 #endif
 
@@ -1911,7 +1915,7 @@ static int __init emmc_rpmb_init(void)
 #endif
 
 #if (defined(CONFIG_MICROTRUST_TEE_SUPPORT))
-	rpmb_buffer = kzalloc(RPMB_DATA_BUFF_SIZE, 0);
+	rpmb_buffer = kzalloc(RPMB_DATA_BUFF_SIZE, GFP_KERNEL);
 	if (rpmb_buffer == NULL) {
 		MSG(ERR, "%s, rpmb kzalloc memory fail!!!\n", __func__);
 		return -1;

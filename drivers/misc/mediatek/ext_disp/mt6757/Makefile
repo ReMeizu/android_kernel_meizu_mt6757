@@ -51,6 +51,7 @@ endif
 
 obj-y :=  \
     external_display.o \
+    subdisp_fb.o \
     ./../mtk_extd_mgr.o   \
     ./../extd_debug.o \
     ./../extd_utils.o \

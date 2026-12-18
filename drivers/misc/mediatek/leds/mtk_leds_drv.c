@@ -22,6 +22,7 @@
 #include <linux/wakelock.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/of.h>
 #include <mtk_leds_hal.h>
 #include <mtk_leds_drv.h>
 #include <mt-plat/mtk_pwm.h>
@@ -610,6 +611,129 @@ static int led_i2c_remove(struct i2c_client *client)
 }
 #endif
 /****************************************************************************
+ * sub-display ("vice screen") backlight
+ *
+ * (stock boot DTB): the rear panel's LED is led@7
+ *       led@7 { compatible = "mediatek,sub-backlight";
+ *               led_mode = <4>;     // MT65XX_LED_MODE_CUST_LCM
+ *               data = <1>;         // sub display index
+ *               pwm_config = <0 0 0 0 0>; };
+ * (stock lights HAL): LightsManager.LIGHT_ID_SUB_BACKLIGHT = 8, so
+ * userspace opens /sys/class/leds/sub-backlight/brightness. The brightness
+ * itself rides DCS 0x51 in the rm67162 LCM, which clamps 10..255; level 0
+ * only stops issuing updates (the AMOLED is powered down by lcm_suspend,
+ * not by the LED).
+ *
+ * This classdev is deliberately NOT a member of g_leds_data[]: that array is
+ * sized by enum mt65xx_led_type and leds_name[] (both 7 slots, main
+ * "lcd-backlight" last), so led@7 has no slot to live in. Registering a
+ * separate classdev keeps the change inside this file and creates the node on
+ * every boot, whether or not the sub panel has been probed and whether or not
+ * the DTB node is present.
+ ***************************************************************************/
+#define SUB_BL_NAME		"sub-backlight"
+#define SUB_BL_DT_COMPAT	"mediatek,sub-backlight"
+#define SUB_BL_MIN_LEVEL	10	/* lcm_setbacklight() clamp */
+#define SUB_BL_MAX_LEVEL	255
+
+/*
+ * INFERENCE: stock exports external_display_setbacklight() from the ext_disp
+ * layer (kallsyms 0xffffffc000529090). This tree's ext_disp has no backlight
+ * path yet, so the symbol is bound weakly: as soon as it exists the node routes
+ * into it, until then the level is only cached and the write still succeeds.
+ */
+extern int external_display_setbacklight(unsigned int level)
+	__attribute__((weak));
+
+static struct led_classdev sub_bl_cdev;
+static unsigned int sub_bl_display = 1;
+static bool sub_bl_ready;
+
+static void mt65xx_sub_led_set(struct led_classdev *led_cdev,
+			       enum led_brightness level)
+{
+	int ret;
+
+	if (level > SUB_BL_MAX_LEVEL)
+		level = SUB_BL_MAX_LEVEL;
+	else if (level < 0)
+		level = LED_OFF;
+	/* The LCM never drives the panel below 10 once it is lit. */
+	if (level > LED_OFF && level < SUB_BL_MIN_LEVEL)
+		level = SUB_BL_MIN_LEVEL;
+
+	/* keep 'cat brightness' showing what was actually programmed */
+	led_cdev->brightness = level;
+
+	if (!external_display_setbacklight) {
+		LEDS_DRV_DEBUG
+		    ("sub lcd backlight: level = %d (cached, no ext_disp path)\n",
+		     level);
+		return;
+	}
+
+	ret = external_display_setbacklight(level);
+	if (ret)
+		LEDS_DRV_DEBUG("sub lcd backlight %d failed: %d\n", level, ret);
+}
+
+static enum led_brightness mt65xx_sub_led_get(struct led_classdev *led_cdev)
+{
+	return led_cdev->brightness;
+}
+
+static int mt65xx_sub_led_register(struct device *parent)
+{
+	struct device_node *np;
+	unsigned int mode = MT65XX_LED_MODE_CUST_LCM;
+	unsigned int data;
+	int ret;
+
+	np = of_find_compatible_node(NULL, NULL, SUB_BL_DT_COMPAT);
+	if (np) {
+		if (!of_property_read_u32(np, "data", &data))
+			sub_bl_display = data;
+		if (!of_property_read_u32(np, "led_mode", &mode) &&
+		    mode != MT65XX_LED_MODE_CUST_LCM) {
+			LEDS_DRV_DEBUG
+			    ("sub backlight: led_mode %u is not CUST_LCM\n", mode);
+			mode = MT65XX_LED_MODE_CUST_LCM;
+		}
+		of_node_put(np);
+	} else {
+		LEDS_DRV_DEBUG("sub backlight: no %s node, creating %s anyway\n",
+			       SUB_BL_DT_COMPAT, SUB_BL_NAME);
+	}
+
+	sub_bl_cdev.name = SUB_BL_NAME;
+	sub_bl_cdev.max_brightness = SUB_BL_MAX_LEVEL;
+	sub_bl_cdev.brightness_set = mt65xx_sub_led_set;
+	sub_bl_cdev.brightness_get = mt65xx_sub_led_get;
+
+	ret = led_classdev_register(parent, &sub_bl_cdev);
+	if (ret) {
+		LEDS_DRV_DEBUG("cannot register %s: %d\n", SUB_BL_NAME, ret);
+		return ret;
+	}
+
+	sub_bl_ready = true;
+	LEDS_DRV_DEBUG
+	    ("created /sys/class/leds/%s, display %u, mode %u\n",
+	     SUB_BL_NAME, sub_bl_display, mode);
+
+	return 0;
+}
+
+static void mt65xx_sub_led_unregister(void)
+{
+	if (!sub_bl_ready)
+		return;
+
+	led_classdev_unregister(&sub_bl_cdev);
+	sub_bl_ready = false;
+}
+
+/****************************************************************************
  * driver functions
  ***************************************************************************/
 static int mt65xx_leds_probe(struct platform_device *pdev)
@@ -700,6 +824,9 @@ static int mt65xx_leds_probe(struct platform_device *pdev)
 	     last_level, limit, limit_flag, current_level);
 #endif
 
+	/* The rear panel's LED node has to exist even with no sub display. */
+	mt65xx_sub_led_register(&pdev->dev);
+
 	return 0;
 
  err:
@@ -720,6 +847,8 @@ static int mt65xx_leds_probe(struct platform_device *pdev)
 static int mt65xx_leds_remove(struct platform_device *pdev)
 {
 	int i;
+
+	mt65xx_sub_led_unregister();
 
 	for (i = 0; i < MT65XX_LED_TYPE_TOTAL; i++) {
 		if (!g_leds_data[i])

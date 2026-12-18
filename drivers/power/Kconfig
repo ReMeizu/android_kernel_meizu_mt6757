@@ -159,6 +159,7 @@ config BATTERY_SBS
 
 config BATTERY_BQ27XXX
 	tristate "BQ27xxx battery driver"
+	depends on I2C || I2C=n
 	help
 	  Say Y here to enable support for batteries with BQ27xxx (I2C/HDQ) chips.
 
@@ -176,6 +177,16 @@ config BATTERY_BQ27XXX_PLATFORM
 	default y
 	help
 	  Say Y here to enable support for batteries with BQ27xxx (HDQ) chips.
+
+config BATTERY_BQ27532
+	tristate "TI BQ27532 fuel gauge (Meizu PRO 7)"
+	depends on I2C
+	help
+	  Say Y to enable the TI BQ27532 fuel gauge driver used on the
+	  Meizu PRO 7 (pro7s / M1792L, MT6757CD). The gauge sits on i2c bus 3
+	  at address 0x55 and reports state of charge, voltage, current,
+	  temperature, cycle count and health; it also exports the MTK
+	  battery_meter compatible getters.
 
 config BATTERY_DA9030
 	tristate "DA9030 battery driver"

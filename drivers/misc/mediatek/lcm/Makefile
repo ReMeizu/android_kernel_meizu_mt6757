@@ -24,6 +24,12 @@ obj-$(CONFIG_MTK_LCM) += mt65xx_lcm_list.o        \
 
 LCM_LISTS := $(subst ",,$(CONFIG_CUSTOM_KERNEL_LCM))
 obj-$(CONFIG_MTK_LCM) += $(foreach LCM,$(LCM_LISTS),$(LCM)/)
+ifeq ($(filter d53g_fhd_dsi_cmd_sec,$(LCM_LISTS)),)
+obj-$(CONFIG_MTK_LCM_MEIZU_D53G) += d53g_fhd_dsi_cmd_sec/
+endif
+ifeq ($(filter rm67162_hvga_vdo_m1791,$(LCM_LISTS)),)
+obj-$(CONFIG_MTK_LCM_MEIZU_RM67162) += rm67162_hvga_vdo_m1791/
+endif
 
 subdir-ccflags-$(CONFIG_MTK_LCM) += -I$(srctree)/drivers/misc/mediatek/lcm/inc
 subdir-ccflags-$(CONFIG_MTK_FB) += -I$(srctree)/drivers/misc/mediatek/video/$(MTK_PLATFORM)/dispsys \

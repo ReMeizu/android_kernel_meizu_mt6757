@@ -2872,8 +2872,10 @@ static irqreturn_t rt5081_pmu_attachi_irq_handler(int irq, void *data)
 		dev_err(chg_data->dev, "%s: disable usb chrdet failed\n",
 			__func__);
 
-	if (chg_data->chg_type == STANDARD_HOST ||
-	    chg_data->chg_type == CHARGING_HOST)
+	/* Release USB D+/D- back to SoC for any non-DCP port (SDP/CDP/nonstd/hub)
+	 * so cold-boot recovery ADB/MTP never gets stuck in Charger_Detect_Init.
+	 */
+	if (chg_data->chg_type != STANDARD_CHARGER)
 		rt5081_set_usbsw_state(chg_data, RT5081_USBSW_USB);
 
 	return IRQ_HANDLED;
